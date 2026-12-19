@@ -1,0 +1,60 @@
+# kkabi-translator-android MAP — 1장 구조 지도
+
+까비 통역기 — 한국어 ↔ 5개 외국어(일·러·스·이·중) **음성 대화·카메라 메뉴판 번역** 앱.
+Kotlin 2.0.21 · Jetpack Compose(Material 3) · AGP 8.7.3 / Gradle 8.9 · JDK 17 · minSdk 26 / targetSdk 35 · Room 2.6.1 · DataStore · ML Kit 번역·언어감지·OCR(온디바이스) · CameraX 1.4.0.
+역할: `[까바]`(@narcion-spec) 구현 PR · `[까비]`(@narcionv-dev) 검수·병합·서명 CI·APK 전달(README 참고).
+
+## 디렉토리 · 핵심 파일
+```text
+app/src/main/java/com/kkabi/translator/
+├─ TranslatorApplication.kt · MainActivity.kt · navigation/TranslatorNavHost.kt
+│    라우트: main · camera · history · phrases · settings · models (TranslatorRoutes L23)
+├─ di/AppContainer.kt            수동 DI — 저장소·엔진·ViewModelFactory 한 곳
+├─ domain/model/                 AppLanguage · TranslationResult · ConversationItem · Phrase · BuiltInPhrases(내장 15문장) · UserSettings
+├─ data/local/                   TranslatorDatabase · TranslationHistoryEntity/Dao · PhraseEntity/Dao
+│                                AppPreferences(DataStore) · HistoryRepository · PhraseRepository
+├─ translation/                  TranslationEngine · MlKitTranslationEngine(기본) · RemoteTranslationEngine(교체용) · ModelState
+├─ speech/                       SpeechEngine · AndroidSpeechRecognizer · TtsEngine · AndroidTtsEngine
+│                                LanguageDetector · ScriptLanguageHeuristics · LanguageDecisionCombiner · AutoLanguagePolicy · AutoRecognitionPolicy
+├─ ocr/                          OcrEngine · MlKitOcrEngine · OcrLanguageSupport · OcrLineMatcher · OcrModels
+├─ ui/main/                      MainScreen · MainViewModel · MainUiState · MainStatusText · ResultTextSizing · ModelReadiness
+├─ ui/camera/                    CameraScreen · CameraViewModel
+├─ ui/history/ · ui/phrases/ · ui/settings/(Settings·ModelManagement) · ui/components/ · ui/theme/
+└─ util/                         TaskExtensions · ImageDecoder · ConnectivityObserver · Formatters
+app/src/test/java/com/kkabi/translator/   JVM 단위 테스트 18파일(142개) + fakes/Fakes.kt · MainDispatcherRule
+```
+
+## 주요 심볼 위치 (대략 줄)
+- `ui/main/MainViewModel.kt`(828) — `dismissInitialModelPrompt` L134 · `downloadModel` L151 · `downloadPairModels` L156 · `setMode` L184 · `setManualDirection` L197 · `selectPartnerLanguage` L209 · `startListening` L241 · `stopListening` L289 · `replayTop/Bottom` L588/592 · `retryPendingAs` L651 · `submitTextInput` L720
+- `ui/main/MainScreen.kt`(888) L84 — 상단 상대언어(`rotationZ=180°`) / 하단 한국어 · 큰 🎤 말하기 버튼 · 하단 언어 바
+- `ui/camera/CameraViewModel.kt`(385) — `selectPhotoLanguage` L106 · `processCapturedFile` L164 · `downloadMissingModels` L305 · `speakLine` L336
+- `translation/MlKitTranslationEngine.kt`(156) L27 · `speech/AndroidSpeechRecognizer.kt`(168) L27 · `ocr/MlKitOcrEngine.kt`(76) L24
+- `di/AppContainer.kt`(136) L38 — `translationEngine` L54 · `speechEngine` L56 · `ttsEngine` L58 · `languageDetector` L60 · `ocrEngine` L62 · `mainViewModelFactory` L66
+- `data/local/TranslatorDatabase.kt`(27) L23 · `navigation/TranslatorNavHost.kt`(97) L33
+
+## 동작 규칙에서 놓치기 쉬운 것
+- 번역은 ML Kit 온디바이스(모델 언어별 온디맨드 다운로드, 약 30MB) · 사진은 OCR 후 저장 안 함 · `allowBackup=false` + `data_extraction_rules.xml`
+- 러시아어는 OCR 미지원 → `"사진 인식 미지원 → 텍스트로 입력해 주세요"` 안내
+- 자동 모드: `AutoLanguagePolicy`(확신 없으면 방향 유지+수동 버튼) · `AutoRecognitionPolicy`(애매하면 반대 언어로 재인식)
+- 권한 `RECORD_AUDIO`·`CAMERA`는 사용 시점에만 요청, 거부해도 텍스트 입력 가능 · `INTERNET`은 모델 다운로드·연결 표시용
+- release는 R8 축소 기본(`-PkkabiReleaseMinify=false`로 끔) · ABI `arm64-v8a` 전용
+
+## 버전 · 서명
+- 버전: 로컬 `1.0.1`(`versionCode 1`), CI는 `GITHUB_RUN_NUMBER`로 자동 증가(`1.0.<run>`)
+- 서명: `keystore.properties`(gitignore) 또는 Gradle 프로퍼티/환경변수 `ANDROID_KEYSTORE_*` · 없으면 unsigned(긴급 설치는 `-PkkabiReleaseDebugSign=true`)
+- CI 고정 키: 시크릿 `ANDROID_SIGNING_BUNDLE_BASE64`(alias `translator`) · 지문 검증값은 `.github/workflows/build-apk.yml`의 `EXPECTED_SIGNING_SHA256`
+
+## 빌드 · 테스트 · 배포 (한 줄)
+- 단위 테스트: `./gradlew testDebugUnitTest` (142개)
+- 빌드: `./gradlew assembleDebug` · `./gradlew assembleRelease` → `app/build/outputs/apk/{debug,release}/`
+- CI 동일 절차: `bash ci/ci.sh sdk | prepare-signing | test | build | verify` (`.github/workflows/build-apk.yml`이 main push·PR·수동 실행마다 호출, 아티팩트 `translator-release-apk`·`translator-debug-apk`)
+- APK 전달: PR 단계에서는 올리지 않고 `main` 병합 뒤 최종본 한 번만 전달
+
+## 주의
+- 번역·언어 감지·OCR은 ML Kit 온디바이스, API 키 없음 — 키를 코드에 넣지 않는다.
+- 외부 번역을 붙일 때는 `RemoteTranslationEngine` 구현 + 첫 사용 전 동의·안내.
+- 서명 키·비밀번호는 저장소에 커밋하지 않는다(시크릿/`keystore.properties`만).
+- 실기기 확인 항목(마이크·카메라·모델 다운로드·TTS)은 병합 후 APK로 검수.
+
+## 갱신 규칙
+PR에서 패키지·화면·주요 심볼·빌드/CI 방식이 바뀌면, 이 `AI/MAP.md`의 해당 1줄도 함께 갱신한다.
