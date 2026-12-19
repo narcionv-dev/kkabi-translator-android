@@ -195,6 +195,14 @@ adb install -r app/build/outputs/apk/release/app-release.apk
 값이 준비되면 `release`(그리고 `debug`) 빌드가 그 키로 서명된다(`enableV1Signing`, `enableV2Signing`).
 `keystore.properties`·`*.jks`·`*.keystore`는 `.gitignore`에 있어 실수로 커밋되지 않는다.
 
+### 고정 서명 CI (`.github/workflows/build-apk.yml` · `ci/ci.sh`)
+
+- `main` 푸시·PR·수동 실행마다 `ci/ci.sh`의 단계(`sdk` → `prepare-signing` → `test` → `build` → `verify`)를 실행해 debug·release APK를 빌드하고 아티팩트 `translator-release-apk`·`translator-debug-apk`로 올린다.
+- 서명 키는 저장소 시크릿 `ANDROID_SIGNING_BUNDLE_BASE64`(keystore + `signing.properties` tar.gz → base64, alias `translator`)로 복원하며 키·비밀번호는 저장소에 커밋하지 않는다. 시크릿이 비면 debug 키로 폴백한다.
+- `verify` 단계에서 release APK의 서명 인증서 SHA-256이 `EXPECTED_SIGNING_SHA256`(`182bbd58cfb08a96b0bf99b6c4eb73bb722d6fed31a9d072db940d67ce0da8e3`)과 일치하는지 확인한다.
+- 로컬에서 같은 절차로 검증할 때: `ANDROID_KEYSTORE_PATH=<jks> ANDROID_KEY_ALIAS=translator ANDROID_KEYSTORE_PASSWORD=... bash ci/ci.sh build <jks>` 후 `EXPECTED_SIGNING_SHA256=<지문> bash ci/ci.sh verify <jks>`.
+- 고정 서명 키 파일은 `downloads/translator-signing/translator-release.jks`에 보관하고 비밀번호는 사용자 볼트(`TRANSLATOR_KEYSTORE_PASSWORD`)에 있다.
+
 ## 11. Keystore 생성 방법
 
 ```bash
@@ -249,6 +257,7 @@ keytool -genkeypair -v -keystore release-keystore.jks -alias kkabi \
 - **모델 다운로드 진행률**: ML Kit `RemoteModelManager.download()`는 세부 진행률 콜백이 없어 "다운로드 중..." 표시(불확정 진행 막대)로 보여 준다.
 - **테스트 범위**: JVM 단위 테스트(142개)로 언어 감지·자동 모드·번역 방향·모델 관리·기록·자주 쓰는 말·OCR 정렬/매칭·상태 표시를 검증했다. 실제 마이크·카메라·ML Kit 모델 다운로드·TTS 재생은 실기기 확인이 필요하다(실기기 E2E는 `[까비]`·`[키링]` 확인 항목).
 - **Android Studio UI 테스트 없음**: Compose UI 테스트(instrumented)는 기기/에뮬레이터가 필요해 이번 1차 구현에는 포함하지 않았다.
+- **ABI**: 16KB 페이지 크기 기기 지원과 용량 절감을 위해 `arm64-v8a`(64비트 ARM) 전용으로 빌드한다. ML Kit이 함께 배포하는 32비트 라이브러리는 LOAD 정렬이 4KB라 제외했다(최신 안드로이드 폰은 모두 arm64-v8a).
 
 ## 17. 문제 해결 방법
 
