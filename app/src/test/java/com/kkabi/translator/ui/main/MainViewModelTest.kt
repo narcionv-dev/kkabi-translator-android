@@ -609,4 +609,152 @@ class MainViewModelTest {
         connectivity.setOnline(false)
         assertFalse(f.viewModel.uiState.value.isOnline)
     }
+
+    // ------------------------------------------------------------------ 양방향 직접 말하기 · 상대 언어 인식 강화
+
+    @Test
+    fun `partner speak button recognizes each partner language directly and translates to Korean with Korean TTS`() = runTest {
+        AppLanguage.PARTNER_LANGUAGES.forEach { partner ->
+            val f = Fixture(autoSettings(partner))
+            // 자동 감지가 흔들리는 상황이어도 직접 지정한 말하기는 감지 없이 방향을 확정한다.
+            f.detector.detector = { LanguageDetection(null, 0.1f, DetectionReason.UNCERTAIN) }
+            val sample = "partner-${partner.mlKitTag}"
+            f.speech.enqueue(partner, sample, confidence = 0.9f)
+
+            f.viewModel.startListeningAsPartner()
+
+            val state = f.viewModel.uiState.value
+            val success = state.translationState as TranslationUiState.Success
+            assertEquals("$partner requested", listOf(partner), f.speech.requestedLanguages)
+            assertEquals(sample, state.topText)
+            assertEquals(partner, state.topLanguage)
+            assertEquals("[ko] $sample", state.bottomText)
+            assertEquals(AppLanguage.KOREAN, state.bottomLanguage)
+            assertEquals(DetectionUiState.PARTNER_DETECTED, state.detection)
+            assertEquals(1, f.tts.spoken.size)
+            assertEquals("[ko] $sample", f.tts.spoken.first().first)
+            assertEquals(AppLanguage.KOREAN, f.tts.spoken.first().second)
+            val saved = f.history.items.first()
+            assertEquals(partner, saved.sourceLanguage)
+            assertEquals(AppLanguage.KOREAN, saved.targetLanguage)
+            assertEquals("[ko] $sample", success.translatedText)
+        }
+    }
+
+    @Test
+    fun `partner speak button overrides manual direction without changing the saved direction`() = runTest {
+        val f = Fixture(manualSettings(TranslationDirection.KOREAN_TO_PARTNER, AppLanguage.SPANISH))
+        f.speech.enqueue(AppLanguage.SPANISH, "Hola amigo", confidence = 0.9f)
+
+        f.viewModel.startListeningAsPartner()
+
+        val state = f.viewModel.uiState.value
+        assertTrue(state.translationState is TranslationUiState.Success)
+        assertEquals(listOf(AppLanguage.SPANISH), f.speech.requestedLanguages)
+        assertEquals("Hola amigo", state.topText)
+        assertEquals("[ko] Hola amigo", state.bottomText)
+        assertEquals(AppLanguage.KOREAN, f.tts.spoken.first().second)
+        assertEquals(TranslationDirection.KOREAN_TO_PARTNER, f.settingsStore.current().manualDirection)
+    }
+
+    @Test
+    fun `explicit Korean listening translates to partner and speaks partner language`() = runTest {
+        val f = Fixture(autoSettings(AppLanguage.ITALIAN))
+        f.speech.enqueue(AppLanguage.KOREAN, "안녕하세요", confidence = 0.9f)
+
+        f.viewModel.startListeningAs(AppLanguage.KOREAN)
+
+        val state = f.viewModel.uiState.value
+        assertTrue(state.translationState is TranslationUiState.Success)
+        assertEquals(listOf(AppLanguage.KOREAN), f.speech.requestedLanguages)
+        assertEquals("[it] 안녕하세요", state.topText)
+        assertEquals("안녕하세요", state.bottomText)
+        assertEquals(DetectionUiState.KOREAN_DETECTED, state.detection)
+        assertEquals(AppLanguage.ITALIAN, f.tts.spoken.first().second)
+    }
+
+    @Test
+    fun `pressing partner speak again while listening in partner language stops recognition`() = runTest {
+        val f = Fixture(autoSettings(AppLanguage.JAPANESE))
+        f.speech.holdRecognition = true
+
+        f.viewModel.startListeningAsPartner()
+        val listening = f.viewModel.uiState.value
+        assertTrue(listening.isListening)
+        assertTrue(listening.isListeningIn(AppLanguage.JAPANESE))
+        assertFalse(listening.isListeningIn(AppLanguage.KOREAN))
+        assertEquals(AppLanguage.JAPANESE, (listening.translationState as TranslationUiState.Listening).language)
+
+        f.viewModel.startListeningAsPartner()
+
+        val stopped = f.viewModel.uiState.value
+        assertEquals(TranslationUiState.Idle, stopped.translationState)
+        assertFalse(stopped.isListening)
+        assertEquals(listOf(AppLanguage.JAPANESE), f.speech.requestedLanguages)
+    }
+
+    @Test
+    fun `switching from listening Korean to partner language cancels old recognition and keeps the new one`() = runTest {
+        val f = Fixture(autoSettings(AppLanguage.JAPANESE))
+        f.speech.holdRecognition = true
+
+        f.viewModel.startListeningAs(AppLanguage.KOREAN)
+        assertTrue(f.viewModel.uiState.value.isListeningIn(AppLanguage.KOREAN))
+
+        f.viewModel.startListeningAsPartner()
+
+        val state = f.viewModel.uiState.value
+        assertTrue(state.isListeningIn(AppLanguage.JAPANESE))
+        assertFalse(state.isListeningIn(AppLanguage.KOREAN))
+        assertEquals(listOf(AppLanguage.KOREAN, AppLanguage.JAPANESE), f.speech.requestedLanguages)
+        assertTrue(f.speech.cancelCount >= 1)
+        f.viewModel.stopListening()
+    }
+
+    @Test
+    fun `auto mode foreign utterance retries with the partner language and translates to Korean for every partner`() = runTest {
+        AppLanguage.PARTNER_LANGUAGES.forEach { partner ->
+            val f = Fixture(autoSettings(partner))
+            f.detector.detector = { LanguageDetection(partner, 0.95f, DetectionReason.MLKIT_STRONG) }
+            f.speech.enqueueError(AppLanguage.KOREAN, SpeechRecognitionError.NoMatch)
+            val sample = "foreign-${partner.mlKitTag}"
+            f.speech.enqueue(partner, sample, confidence = 0.9f)
+
+            f.viewModel.startListening()
+
+            val state = f.viewModel.uiState.value
+            assertTrue("$partner success", state.translationState is TranslationUiState.Success)
+            assertEquals("$partner retry", listOf(AppLanguage.KOREAN, partner), f.speech.requestedLanguages)
+            assertEquals(sample, state.topText)
+            assertEquals(partner, state.topLanguage)
+            assertEquals("[ko] $sample", state.bottomText)
+            assertEquals(DetectionUiState.PARTNER_DETECTED, state.detection)
+            assertEquals(AppLanguage.KOREAN, f.tts.spoken.first().second)
+        }
+    }
+
+    @Test
+    fun `auto mode low confidence Korean attempt is re-recognized in partner language and the better partner result is used`() = runTest {
+        val f = Fixture(autoSettings(AppLanguage.JAPANESE))
+        f.detector.detector = { text ->
+            if (text == "こんにちは") {
+                LanguageDetection(AppLanguage.JAPANESE, 0.9f, DetectionReason.SCRIPT_STRONG)
+            } else {
+                LanguageDetection(AppLanguage.KOREAN, 0.6f, DetectionReason.MLKIT_STRONG)
+            }
+        }
+        f.speech.enqueue(AppLanguage.KOREAN, "곤니치와", confidence = 0.3f)
+        f.speech.enqueue(AppLanguage.JAPANESE, "こんにちは", confidence = 0.9f)
+
+        f.viewModel.startListening()
+
+        val state = f.viewModel.uiState.value
+        assertTrue(state.translationState is TranslationUiState.Success)
+        assertEquals(listOf(AppLanguage.KOREAN, AppLanguage.JAPANESE), f.speech.requestedLanguages)
+        assertEquals("こんにちは", state.topText)
+        assertEquals(AppLanguage.JAPANESE, state.topLanguage)
+        assertEquals("[ko] こんにちは", state.bottomText)
+        assertEquals(DetectionUiState.PARTNER_DETECTED, state.detection)
+        assertEquals(AppLanguage.KOREAN, f.tts.spoken.first().second)
+    }
 }

@@ -28,9 +28,16 @@ object AutoRecognitionPolicy {
     /** 인식 신뢰도가 이 값보다 낮으면(0보다 크고) 한 번 더 확인한다. */
     const val LOW_RECOGNITION_CONFIDENCE = 0.6f
 
+    /**
+     * 자동 모드에서 첫 인식이 [firstRequested]로 시도됐을 때 반대 언어로 다시 들을 대상.
+     * 이 언어의 [AppLanguage.bcp47] 태그가 그대로 인식기 `EXTRA_LANGUAGE`로 들어간다.
+     */
+    fun secondAttemptLanguage(firstRequested: AppLanguage, partnerLanguage: AppLanguage): AppLanguage =
+        if (firstRequested == AppLanguage.KOREAN) partnerLanguage else AppLanguage.KOREAN
+
     fun needsSecondAttempt(first: RecognitionAttempt, partnerLanguage: AppLanguage): Boolean {
         if (first.text.isBlank()) return true
-        val other = if (first.requestedLanguage == AppLanguage.KOREAN) partnerLanguage else AppLanguage.KOREAN
+        val other = secondAttemptLanguage(first.requestedLanguage, partnerLanguage)
         val isShort = first.text.trim().length <= SHORT_UTTERANCE_MAX_CHARS
         val lowRecognitionConfidence = first.recognitionConfidence > 0f &&
             first.recognitionConfidence < LOW_RECOGNITION_CONFIDENCE

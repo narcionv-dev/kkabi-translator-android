@@ -107,4 +107,10 @@ data class MainUiState(
 
     /** 선택한 상대 언어의 TTS 사용 가능 여부. 아직 확인 전이면 null. */
     val partnerTtsSupported: Boolean? get() = ttsSupport[partnerLanguage]
+
+    /** 지금 [language]로 듣고 있는 중인지(상단 상대방 말하기 버튼 표시용). */
+    fun isListeningIn(language: AppLanguage): Boolean {
+        val current = translationState
+        return isListening && current is TranslationUiState.Listening && current.language == language
+    }
 }

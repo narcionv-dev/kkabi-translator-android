@@ -57,6 +57,7 @@ class MainViewModel(
     private val autoLanguagePolicy = AutoLanguagePolicy()
     private var lastSpokenLanguage: AppLanguage = AppLanguage.KOREAN
     private var speechJob: Job? = null
+    private var speechRunId = 0L
     private var speakingJob: Job? = null
     private var textInputJob: Job? = null
 
@@ -245,50 +246,84 @@ class MainViewModel(
             stopListening()
             return
         }
+        launchSpeechPipeline(directLanguage = null)
+    }
+
+    /** 상단 상대방 창의 180° `🎤 [상대언어] 말하기` 버튼: 상대 언어를 직접 지정해 듣는다. */
+    fun startListeningAsPartner() = startListeningAs(_uiState.value.partnerLanguage)
+
+    /**
+     * [language]를 인식기 `EXTRA_LANGUAGE`로 직접 지정해 바로 듣는다(자동 재인식·언어 감지 없이 방향 확정).
+     * 같은 언어로 듣는 중이면 중지하고, 다른 언어로 듣는 중이면 끊고 다시 시작한다.
+     */
+    fun startListeningAs(language: AppLanguage) {
+        val current = _uiState.value.translationState
+        val listeningSame = speechJob?.isActive == true &&
+            current is TranslationUiState.Listening &&
+            current.language == language
+        if (listeningSame) {
+            stopListening()
+            return
+        }
+        launchSpeechPipeline(directLanguage = language)
+    }
+
+    private fun launchSpeechPipeline(directLanguage: AppLanguage?) {
+        val runId = ++speechRunId
+        speechJob?.cancel()
+        speechEngine.cancel()
         speakingJob?.cancel()
         ttsEngine.stop()
         _uiState.update { it.copy(micPermissionDenied = false) }
         speechJob = viewModelScope.launch {
             try {
-                runSpeechPipeline()
+                runSpeechPipeline(directLanguage)
             } catch (e: CancellationException) {
-                _uiState.update {
-                    it.copy(
-                        translationState = TranslationUiState.Idle,
-                        isListening = false,
-                        isTranslating = false,
-                        isSpeaking = false,
-                    )
+                // 뒤이어 시작한 새 인식이 있으면 이전 작업의 정리로 새 상태를 지우지 않는다.
+                if (runId == speechRunId) {
+                    _uiState.update {
+                        it.copy(
+                            translationState = TranslationUiState.Idle,
+                            isListening = false,
+                            isTranslating = false,
+                            isSpeaking = false,
+                        )
+                    }
                 }
                 throw e
             } catch (e: SpeechRecognitionError) {
-                _uiState.update { state ->
-                    state.copy(
-                        translationState = TranslationUiState.Error(kindFor(e), e.userMessage),
-                        detection = if (e == SpeechRecognitionError.InsufficientPermission) DetectionUiState.FAILED else state.detection,
-                        micPermissionDenied = state.micPermissionDenied || e == SpeechRecognitionError.InsufficientPermission,
-                        isListening = false,
-                        isTranslating = false,
-                        isSpeaking = false,
-                    )
+                if (runId == speechRunId) {
+                    _uiState.update { state ->
+                        state.copy(
+                            translationState = TranslationUiState.Error(kindFor(e), e.userMessage),
+                            detection = if (e == SpeechRecognitionError.InsufficientPermission) DetectionUiState.FAILED else state.detection,
+                            micPermissionDenied = state.micPermissionDenied || e == SpeechRecognitionError.InsufficientPermission,
+                            isListening = false,
+                            isTranslating = false,
+                            isSpeaking = false,
+                        )
+                    }
                 }
             } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
-                        translationState = TranslationUiState.Error(
-                            TranslationErrorKind.UNKNOWN,
-                            "문제가 발생했습니다. 다시 시도해 주세요.",
-                        ),
-                        isListening = false,
-                        isTranslating = false,
-                        isSpeaking = false,
-                    )
+                if (runId == speechRunId) {
+                    _uiState.update {
+                        it.copy(
+                            translationState = TranslationUiState.Error(
+                                TranslationErrorKind.UNKNOWN,
+                                "문제가 발생했습니다. 다시 시도해 주세요.",
+                            ),
+                            isListening = false,
+                            isTranslating = false,
+                            isSpeaking = false,
+                        )
+                    }
                 }
             }
         }
     }
 
     fun stopListening() {
+        speechRunId++
         speechJob?.cancel()
         speechEngine.cancel()
         _uiState.update {
@@ -301,9 +336,30 @@ class MainViewModel(
         }
     }
 
-    private suspend fun runSpeechPipeline() {
+    private suspend fun runSpeechPipeline(directLanguage: AppLanguage? = null) {
         val settings = settingsStore.current()
         val partner = _uiState.value.partnerLanguage
+
+        if (directLanguage != null) {
+            // 양방향 직접 말하기: 고른 언어를 인식기에 바로 지정하고 자동 감지 없이 번역한다.
+            _uiState.update { it.copy(detection = DetectionUiState.NONE) }
+            val attempt = recognize(directLanguage, secondAttempt = false)
+            if (attempt.text.isBlank()) throw SpeechRecognitionError.NoMatch
+            lastSpokenLanguage = directLanguage
+            _uiState.update {
+                it.copy(
+                    detection = if (directLanguage == AppLanguage.KOREAN) {
+                        DetectionUiState.KOREAN_DETECTED
+                    } else {
+                        DetectionUiState.PARTNER_DETECTED
+                    },
+                )
+            }
+            val target = if (directLanguage == AppLanguage.KOREAN) partner else AppLanguage.KOREAN
+            translateAndPresent(attempt.text, directLanguage, target)
+            return
+        }
+
         val manual = settings.mode == InputMode.MANUAL
         val manualSource: AppLanguage?
         val firstLanguage: AppLanguage
@@ -347,7 +403,7 @@ class MainViewModel(
 
         if (!manual && AutoRecognitionPolicy.needsSecondAttempt(first, partner)) {
             // [Muse] 의견: 짧거나 신뢰도가 낮은 첫 결과는 반대 언어로 한 번 더 인식해 비교한다.
-            val otherLanguage = if (firstLanguage == AppLanguage.KOREAN) partner else AppLanguage.KOREAN
+            val otherLanguage = AutoRecognitionPolicy.secondAttemptLanguage(firstLanguage, partner)
             _uiState.update {
                 it.copy(
                     translationState = TranslationUiState.Listening(otherLanguage, secondAttempt = true),
@@ -775,6 +831,7 @@ class MainViewModel(
     // ------------------------------------------------------------------ 정리
 
     override fun onCleared() {
+        speechRunId++
         speechJob?.cancel()
         speakingJob?.cancel()
         textInputJob?.cancel()

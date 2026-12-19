@@ -52,6 +52,8 @@ class AndroidSpeechRecognizer(context: Context) : SpeechEngine {
                 activeRecognizer = recognizer
                 activeContinuation = continuation
                 var finished = false
+                // EXTRA_PARTIAL_RESULTS=true로 받는 중간 결과. 최종 결과가 비면 이 값으로 살린다.
+                var latestPartialText = ""
 
                 fun finish(result: Result<SpeechRecognitionResult>) {
                     if (finished) return
@@ -75,7 +77,16 @@ class AndroidSpeechRecognizer(context: Context) : SpeechEngine {
                     override fun onRmsChanged(rmsdB: Float) {}
                     override fun onBufferReceived(buffer: ByteArray?) {}
                     override fun onEndOfSpeech() {}
-                    override fun onPartialResults(partialResults: Bundle?) {}
+
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        val partial = partialResults
+                            ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull()
+                            ?.trim()
+                            .orEmpty()
+                        if (partial.isNotEmpty()) latestPartialText = partial
+                    }
+
                     override fun onEvent(eventType: Int, params: Bundle?) {}
 
                     override fun onResults(results: Bundle?) {
@@ -83,7 +94,12 @@ class AndroidSpeechRecognizer(context: Context) : SpeechEngine {
                         val scores = results?.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)
                         val text = texts.firstOrNull()?.trim().orEmpty()
                         if (text.isEmpty()) {
-                            finish(Result.failure(SpeechRecognitionError.NoMatch))
+                            if (latestPartialText.isNotEmpty()) {
+                                // 최종 결과가 비어도 방금까지 들린 부분 발화가 있으면 버리지 않는다.
+                                finish(Result.success(SpeechRecognitionResult(latestPartialText, 0f)))
+                            } else {
+                                finish(Result.failure(SpeechRecognitionError.NoMatch))
+                            }
                         } else {
                             val confidence = scores?.firstOrNull()?.coerceIn(0f, 1f) ?: 0f
                             finish(Result.success(SpeechRecognitionResult(text, confidence, texts.drop(1))))
@@ -96,11 +112,15 @@ class AndroidSpeechRecognizer(context: Context) : SpeechEngine {
                 })
 
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.bcp47)
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language.bcp47)
-                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+                    // 언어 태그·침묵 힌트·후보/부분 결과 설정은 SpeechRecognizerConfig에 모아 단위 테스트로 검증한다.
+                    SpeechRecognizerConfig.extras(language).forEach { (key, value) ->
+                        when (value) {
+                            is String -> putExtra(key, value)
+                            is Int -> putExtra(key, value)
+                            is Long -> putExtra(key, value)
+                            is Boolean -> putExtra(key, value)
+                        }
+                    }
                     putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
                 }
 
@@ -129,7 +149,7 @@ class AndroidSpeechRecognizer(context: Context) : SpeechEngine {
     }
 
     override fun cancel() {
-        mainHandler.post {
+        val cancelAction = Runnable {
             val recognizer = activeRecognizer
             val continuation = activeContinuation
             activeRecognizer = null
@@ -145,6 +165,13 @@ class AndroidSpeechRecognizer(context: Context) : SpeechEngine {
                 }
             }
             if (continuation != null && continuation.isActive) continuation.cancel()
+        }
+        // 메인 스레드에서 부른 경우 post로 미루지 않고 바로 정리한다.
+        // post로 미루면 직후에 시작한 새 인식의 recognizer를 activeRecognizer로 읽어 취소·destroy해 버린다.
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            cancelAction.run()
+        } else {
+            mainHandler.post(cancelAction)
         }
     }
 
