@@ -1,6 +1,6 @@
 # 🌐 kkabi-translator-android (까비 통역기)
 
-한국어 ↔ 6개국어(일본어·러시아어·스페인어·이탈리아어·중국어) **음성 대화·카메라 메뉴판 번역** Android 앱 (Kotlin + Jetpack Compose + ML Kit 온디바이스).
+한국어 ↔ 5개 외국어(일본어·러시아어·스페인어·이탈리아어·중국어) **음성 대화·카메라 메뉴판 번역** Android 앱 (Kotlin + Jetpack Compose + ML Kit 온디바이스).
 
 - **안건 (노션)**: [번역 어플 제작 (음성 대화·카메라 번역)](https://app.notion.com/p/43b000b883c8816eb105fef0e06fb537)
 - **원칙**: Privacy First — 번역은 ML Kit **온디바이스** 번역 우선, 음성·사진은 사용자 동의 없이 외부 서버로 보내지 않는다. (Android `SpeechRecognizer`는 기기·환경에 따라 원격 서버를 쓸 수 있음을 README·앱 안내에 명시)
@@ -18,8 +18,8 @@
 ## 앱 사양 요약 (노션 프롬프트 기준)
 
 - **지원 언어**: 한국어 · 일본어 · 러시아어 · 스페인어 · 이탈리아어 · 중국어 (한국어 ↔ 외국어 양방향)
-- **메인 화면**: 위 = 상대 언어(마주 앉은 상대가 읽도록 **텍스트 영역만 180도 회전**), 아래 = 한국어. 큰 마이크 버튼 1개 중심의 큰 글씨·큰 버튼(48dp 이상) UX
-- **음성 통역**: `SpeechRecognizer` → 언어 감지 → 번역 → 큰 글씨 표시 → TTS. 자동/수동 모드 토글, 자동 감지는 불확실하면 방향 고정 + 안내·수동 전환 버튼
+- **메인 화면**: 위 = 상대 언어(상대가 읽도록 **텍스트와 `🎤 [상대언어] 말하기` 버튼을 180도 회전**), 아래 = 한국어. 가운데 컴팩트 `🎤 말하기`(54dp, 터치 48dp 이상) + 한 줄 `자동 | 수동` 토글, 하단 액션 바(카메라·기록·텍스트 입력)
+- **음성 통역**: `SpeechRecognizer` → 언어 감지 → 번역 → 큰 글씨 표시 → TTS. 자동/수동 모드 토글, 상단 상대방 말하기 버튼은 상대 언어 locale을 `EXTRA_LANGUAGE`로 직접 지정해 즉시 인식 → 한국어 번역 → 한국어 TTS. 자동 감지는 불확실하면 방향 고정 + 안내·수동 전환 버튼
 - **번역 엔진**: `TranslationEngine` 인터페이스 — 1순위 `MlKitTranslationEngine`(언어별 모델 온디맨드 다운로드, 오프라인 동작), 향후 `RemoteTranslationEngine` 교체 가능
 - **카메라 OCR**: ML Kit Text Recognition v2 — 줄 단위 원문↔번역문 1:1 표시. 러시아어(키릴 문자)는 ML Kit OCR 미지원이라 별도 엔진 또는 안내(텍스트 입력 유도) 중 정한 방침을 README "알려진 제한사항"에 기록
 - **대화 기록**: 기기 내부 Room 저장 (날짜/시간·원문 언어·원문·번역 언어·번역문), 목록·상세·다시 듣기·삭제
@@ -37,27 +37,32 @@
 ## 1. 앱 소개
 
 **까비 통역기**는 한국인과 외국인이 휴대폰 한 대를 사이에 두고 마주 앉아 대화할 수 있는 통역 앱이다.
-화면 위쪽은 상대방 언어를 상대가 바로 읽도록 **텍스트 영역만 180도 회전**해 보여 주고, 아래쪽은 한국어를 보여 준다.
-말하기 버튼을 누르고 말하면 **음성 인식 → 언어 감지 → 번역 → 큰 글씨 표시 → TTS**까지 자동으로 진행하고,
+화면 위쪽은 상대방 언어를 상대가 바로 읽도록 **텍스트와 상대방 말하기 버튼을 180도 회전**해 보여 주고, 아래쪽은 한국어를 보여 준다.
+가운데 말하기 버튼을 누르고 말하면 **음성 인식 → 언어 감지 → 번역 → 큰 글씨 표시 → TTS**까지 자동으로 진행하고,
+상대방은 위쪽의 180° 회전된 `🎤 日本語 말하기` 버튼을 눌러 자기 언어로 말하기만 하면 된다.
 메뉴판·간판은 **카메라로 찍어 줄 단위로 번역**한다. 번역은 ML Kit **온디바이스**에서 처리한다.
 
 ## 2. 주요 기능
 
-- **메인 화면 (상하 2분할)**
-  - 상단: 상대 언어 결과(텍스트만 `rotationZ = 180°`, 다시 듣기 버튼은 회전하지 않음)
-  - 하단: 한국어 결과, 각 영역에 **🔊 다시 듣기**
+- **메인 화면 (상하 2분할 · 세로 배치)**
+  - 헤더: 제목 18sp·상태 12sp·설정 아이콘 48dp로 최소 높이
+  - 상단 **상대방이 보는 창**: 상대 언어 결과. 텍스트와 **180° 회전된 `🎤 [상대언어] 말하기` 버튼**(높이 48dp)만 `rotationZ = 180°`, `🔊 다시 듣기` 버튼은 회전하지 않음. 상대방이 자기 버튼을 누르면 그 언어 locale을 바로 지정해 인식 → 한국어 번역 → 한국어 TTS
+  - 가운데 조작부(슬림): 작은 **🎤 말하기** 버튼(높이 54dp, 터치 타깃 48dp 이상) + 한 줄 `자동 | 수동` 세그먼트 토글. 수동 모드에서는 가운데 버튼 문구가 선택한 방향의 말할 언어(`🎤 한국어` / `🎤 日本語` 등)를 보여 주고, 듣는 중에는 두 버튼 모두 `■ 중지`
+  - 하단 **내가 보는 창 (한국어)**: 한국어 결과, 각 영역에 **🔊 다시 듣기**
   - 글자 크기 자동 조절(짧은 문장 64sp / 일반 46sp / 긴 문장 34sp) + 설정의 **큰 글씨 / 더 큰 글씨(×1.25)**
-  - 긴 문장은 자동 줄바꿈 + 세로 스크롤, 작은 화면·가로 화면에서는 컴팩트 스크롤 레이아웃
+  - 긴 문장은 자동 줄바꿈 + 세로 스크롤, 높이 620dp 미만(작은 화면·가로 화면)에서는 컴팩트 스크롤 레이아웃(각 창 150dp)
   - 상태 표시: `🎤 듣는 중...` → `✏️ 음성을 글자로 바꾸는 중...` → `🌐 번역 중...` → `🔊 재생 중...` → `✅ 번역 완료`, 오류는 원인을 쉬운 한국어로 표시(아이콘+문구 병행, 색만으로 구분하지 않음)
-  - 큰 **🎤 말하기** 버튼(높이 104dp, 최소 56dp), **⌨ 텍스트로 입력** 대체 입력, **📷 카메라 · 🕘 기록 · 💬 자주 쓰는 말** 진입
+  - 하단 액션 바 1줄(48dp): **📷 카메라 · 🕘 기록 · ⌨ 텍스트 입력** (`💬 자주 쓰는 말` 버튼은 메인에서 제거, `PhrasesScreen`·라우트·테스트는 유지)
   - 맨 아래 고정 **언어 선택 바**: `한국어 ↔` + 5개 상대 언어 칩(선택된 칩은 굵게 + ✓ 표시, 48dp 이상)
   - 상단 상태 표시: `● 오프라인 번역 가능` / `⚠ 번역 모델 필요` / `⏳ 번역 모델 다운로드 중` (네트워크 여부보다 "지금 번역 가능한 상태"를 안내)
 - **음성 통역**
   - `SpeechEngine` 인터페이스 + `AndroidSpeechRecognizer` 구현(호출마다 생성·결과/취소 시 즉시 `destroy()`)
+  - **인식 설정(`SpeechRecognizerConfig`)**: `EXTRA_LANGUAGE`·`EXTRA_LANGUAGE_PREFERENCE`에 선택 언어의 BCP-47 태그(`ko-KR`·`ja-JP`·`ru-RU`·`es-ES`·`it-IT`·`zh-CN`)를 정확히 넣는다. 외국어 발화가 문장 중간에 끊기지 않도록 침묵 완료 2000ms·거의 완료 1400ms·최소 길이 1500ms 힌트를 주고, `EXTRA_PARTIAL_RESULTS=true`(최종 결과가 비면 마지막 부분 발화 사용)·`EXTRA_MAX_RESULTS=5`로 후보를 받는다
+  - **양방향 직접 말하기**: 상단 상대방 창의 180° 회전된 `🎤 [상대언어] 말하기` 버튼을 누르면 `MainViewModel.startListeningAsPartner()`가 `partnerLanguage`를 인식기에 바로 지정해 **자동 감지 없이** 상대 언어 → 한국어 번역 → 한국어 TTS까지 한 번에 진행한다. 같은 버튼을 듣는 중에 다시 누르면 중지, 다른 언어로 듣는 중이면 끊고 상대 언어로 다시 듣는다. 수동 모드 방향 설정은 바꾸지 않는다
   - **자동 모드**: 말한 글의 언어를 `ML Kit Language ID` + 문자셋 보조 판별(`ScriptLanguageHeuristics`: 한글 → 한국어, 가나 → 일본어, 키릴 → 러시아어, 한자만 → ML Kit으로 중국어/일본어, 라틴 → ML Kit으로 스페인어/이탈리아어, ñ·¿·¡는 스페인어 우대)로 감지해 방향 결정
   - **자동 감지 안정화**: 확신하지 못하면 방향을 바꾸지 않고 `"언어를 확실하게 감지하지 못했습니다. 현재 언어(한국어 ↔ ○○)를 유지합니다."` 안내 + **"한국어로 말했어요 / ○○로 말했어요"** 수동 버튼 표시. 다른 외국어로의 자동 전환은 매우 높은 신뢰도(0.95 이상, 가나·키릴 등)이거나 같은 결과가 연속 2번 쌓였을 때만 한다(`AutoLanguagePolicy`)
-  - **`[Muse]` 반영 재인식**: 자동 모드에서 첫 인식 결과가 짧거나(8자 이하), 인식 신뢰도가 낮거나(0.6 미만), 감지가 애매하거나, 반대 언어로 보이면 **반대 언어로 한 번 더 인식**해 더 잘 맞는 쪽을 고른다(`AutoRecognitionPolicy`). 첫 인식이 실패(NoMatch 등)해도 반대 언어로 다시 시도한다
-  - **수동 모드**: `한국어 → 日本語` / `日本語 → 한국어` 방향 버튼으로 직접 선택
+  - **`[Muse]` 반영 재인식**: 자동 모드에서 첫 인식 결과가 짧거나(8자 이하), 인식 신뢰도가 낮거나(0.6 미만), 감지가 애매하거나, 반대 언어로 보이면 **반대 언어로 한 번 더 인식**해 더 잘 맞는 쪽을 고른다(`AutoRecognitionPolicy.secondAttemptLanguage`). 첫 인식이 실패(NoMatch 등)해도 반대 언어로 다시 시도하며, 반대 언어의 정확한 locale 태그가 `EXTRA_LANGUAGE`로 들어간다
+  - **수동 모드**: `한국어 → 日本語` / `日本語 → 한국어` 방향 버튼으로 직접 선택. 가운데 말하기 버튼 문구가 선택한 말할 언어를 보여 주고, 상단 상대방 버튼은 언제나 상대 언어로 바로 듣는다
   - 감지 상태 표시: `자동 감지 중` / `한국어 감지` / `일본어 감지` / `다른 언어 감지` / `언어 감지 실패`
 - **번역**: `TranslationEngine` 인터페이스 — 기본 `MlKitTranslationEngine`(온디바이스, 모델 온디맨드 다운로드·삭제). 모델이 없으면 `"이 언어의 오프라인 번역 모델이 필요합니다."` + 다운로드 버튼. 실패해도 앱이 멈추지 않고 원인을 표시
 - **TTS**: `TtsEngine` + `AndroidTtsEngine` — 언어별 locale(`ko-KR` 등), 속도 3단(느리게 0.75× / 보통 1.0× / 빠르게 1.3×), 다시 듣기, 첫 실행 시 6개 언어 음성 데이터 보유 여부 확인. 미지원 시 `"이 언어의 음성 출력을 사용할 수 없습니다. 설정 > TTS 음성 데이터 설치..."` 안내(번역문은 그대로 표시)
@@ -115,7 +120,7 @@ app/src/main/java/com/kkabi/translator/
 ├─ navigation/          TranslatorNavHost
 └─ util/                TaskExtensions · ImageDecoder · ConnectivityObserver · Formatters
 
-app/src/test/java/com/kkabi/translator/   ← JVM 단위 테스트 142개 (fakes 포함)
+app/src/test/java/com/kkabi/translator/   ← JVM 단위 테스트 175개 (fakes 포함)
 ```
 
 ## 5. Android Studio에서 열기
@@ -255,7 +260,7 @@ keytool -genkeypair -v -keystore release-keystore.jks -alias kkabi \
 - **자동 언어 감지**: 짧은 발화는 ML Kit Language ID가 흔들릴 수 있어 반대 언어로 한 번 더 인식해 비교하지만, 완전히 다른 제3의 언어(예: 영어)는 지원하지 않는 언어로 처리해 방향을 유지하고 수동 버튼을 보여 준다.
 - **TTS 음성 데이터**: 기기 TTS 엔진에 이탈리아어·러시아어 등 음성 데이터가 없으면 무음이 될 수 있다. 이때 앱은 안내를 띄우고 번역 텍스트는 그대로 보여 준다.
 - **모델 다운로드 진행률**: ML Kit `RemoteModelManager.download()`는 세부 진행률 콜백이 없어 "다운로드 중..." 표시(불확정 진행 막대)로 보여 준다.
-- **테스트 범위**: JVM 단위 테스트(142개)로 언어 감지·자동 모드·번역 방향·모델 관리·기록·자주 쓰는 말·OCR 정렬/매칭·상태 표시를 검증했다. 실제 마이크·카메라·ML Kit 모델 다운로드·TTS 재생은 실기기 확인이 필요하다(실기기 E2E는 `[까비]`·`[키링]` 확인 항목).
+- **테스트 범위**: JVM 단위 테스트(175개)로 언어 감지·자동 모드·양방향 직접 말하기·인식 설정(언어 태그·침묵 힌트)·번역 방향·모델 관리·기록·자주 쓰는 말·OCR 정렬/매칭·상태 표시를 검증했다. 실제 마이크·카메라·ML Kit 모델 다운로드·TTS 재생은 실기기 확인이 필요하다(실기기 E2E는 `[까비]`·`[키링]` 확인 항목).
 - **Android Studio UI 테스트 없음**: Compose UI 테스트(instrumented)는 기기/에뮬레이터가 필요해 이번 1차 구현에는 포함하지 않았다.
 - **ABI**: 16KB 페이지 크기 기기 지원과 용량 절감을 위해 `arm64-v8a`(64비트 ARM) 전용으로 빌드한다. ML Kit이 함께 배포하는 32비트 라이브러리는 LOAD 정렬이 4KB라 제외했다(최신 안드로이드 폰은 모두 arm64-v8a).
 
@@ -283,20 +288,23 @@ keytool -genkeypair -v -keystore release-keystore.jks -alias kkabi \
 
 ---
 
-## 구현 검증 (2026-12-20, 로컬)
+## 구현 검증 (2026-12-20, PR #3 후속 반영 후 로컬)
 
-- `./gradlew assembleDebug` — 성공 (`app/build/outputs/apk/debug/app-debug.apk`)
-- `./gradlew assembleRelease -PkkabiReleaseMinify=false -PkkabiReleaseDebugSign=true` — 성공 (`app/build/outputs/apk/release/app-release.apk`, release 빌드 설정·서명 경로 확인)
-  - 기본 R8 축소 release는 이 로컬 샌드박스의 JVM 메모리 제한으로 R8 단계가 끝나지 않아 **까비 CI에서 확인이 필요**하다(코드 오류가 아닌 환경 메모리 한계).
-- `./gradlew testDebugUnitTest` — **142개 테스트 모두 통과**
+- `./gradlew testDebugUnitTest` — **175개 테스트 모두 통과**
   - 언어 태그·로케일(`AppLanguageTest`), 내장 15문장 검수 번역(`BuiltInPhrasesTest`)
   - 문자셋 판별·결합 감지(`ScriptLanguageHeuristicsTest`, `LanguageDecisionCombinerTest`)
+  - 인식 언어 태그(`ko-KR`·`ja-JP`·`ru-RU`·`es-ES`·`it-IT`·`zh-CN`)·침묵/최소 길이 힌트·부분/후보 결과·자동 재인식 태그(`SpeechRecognizerConfigTest`)
   - 자동 언어 전환 정책·반대 언어 재인식(`AutoLanguagePolicyTest`, `AutoRecognitionPolicyTest`)
-  - 수동 6개 언어 양방향·자동 모드·감지 실패 수동 전환·모델 없음·TTS 미지원·기록 실패·권한 거부·텍스트 입력·다시 듣기·설정 유지·첫 실행 안내(`MainViewModelTest`)
+  - 수동 6개 언어 양방향·양방향 직접 말하기(상대 언어 직접 지정 → 한국어 번역·한국어 TTS, 수동 방향 덮어쓰기, 듣는 중 중지·전환)·자동 모드 외국어 재인식·감지 실패 수동 전환·모델 없음·TTS 미지원·기록 실패·권한 거부·텍스트 입력·다시 듣기·설정 유지·첫 실행 안내(`MainViewModelTest`)
   - OCR 모델 자동 선택·러시아어 미지원·Y좌표 정렬·1:1 매칭·줄별 실패(`OcrLanguageSupportTest`, `OcrLineMatcherTest`, `CameraViewModelTest`)
   - 대화 기록·자주 쓰는 말·설정·모델 관리(`HistoryViewModelTest`, `PhrasesViewModelTest`, `SettingsViewModelTest`)
   - 글자 크기 자동 조절·180도 회전 상수·상태 문구·오프라인 상태(`ResultTextSizingTest`, `MainStatusTextTest`, `ModelReadinessTest`)
+  - 메인 레이아웃 규격·상단 상대방 말하기 버튼(44~48dp/터치 48dp)·중앙 말하기 문구(`MainLayoutSpecTest`)
   - DataStore 설정 매핑(`AppPreferencesMappingTest`)
+- `./gradlew assembleDebug` — 성공 (`app/build/outputs/apk/debug/app-debug.apk`)
+- `./gradlew assembleRelease -PkkabiReleaseMinify=false -PkkabiReleaseDebugSign=true` — 성공 (`app/build/outputs/apk/release/app-release.apk`, release 빌드 설정·서명 경로 확인)
+  - 기본 R8 축소 release는 이 로컬 샌드박스의 JVM 메모리 제한으로 R8 단계가 끝나지 않아 **까비 CI에서 확인이 필요**하다(코드 오류가 아닌 환경 메모리 한계).
+- PR 단계에서는 APK 산출물을 올리지 않고(`main` 병합 뒤 최종본 한 번 전달), 실기기 확인은 병합 후 APK로 진행한다.
 
 ## 다음 단계
 

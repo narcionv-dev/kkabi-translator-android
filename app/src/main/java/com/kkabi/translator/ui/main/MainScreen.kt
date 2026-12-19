@@ -49,6 +49,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,8 +75,10 @@ import com.kkabi.translator.domain.model.TranslationDirection
  * 메인 통역 화면 — 세로 배치(위 → 아래).
  *
  * 1. 헤더(제목 · 오프라인/모델 상태 · 설정) — 최소 높이
- * 2. **상대방이 보는 창** — 상대 언어, 텍스트 영역만 180° 회전(다시 듣기 버튼은 그대로)
+ * 2. **상대방이 보는 창** — 상대 언어, 텍스트·`🎤 [상대언어] 말하기` 버튼은 180° 회전(다시 듣기 버튼은 그대로)
+ *    상대방이 자기 쪽에서 말하기 버튼을 누르면 그 언어를 `EXTRA_LANGUAGE`로 직접 지정해 바로 인식한다.
  * 3. **가운데 조작부** — 작은 `🎤 말하기` 버튼 + 한 줄 `자동 | 수동` 세그먼트, 상태 표시·안내 배너
+ *    (수동 모드에서는 가운데 버튼 문구가 선택한 방향의 말할 언어를 보여 준다)
  * 4. **내가 보는 창 (한국어)**
  * 5. 하단 액션 바 1줄 — `📷 카메라` | `🕘 기록` | `⌨ 텍스트 입력`
  * 6. 맨 아래 고정 언어 선택 바
@@ -90,28 +95,39 @@ fun MainScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    // 권한 요청 후 이어서 실행할 말하기 동작(중앙 버튼 또는 상단 상대방 언어 버튼).
+    var pendingMicAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
+        val action = pendingMicAction
+        pendingMicAction = null
         if (granted) {
             viewModel.onMicPermissionGranted()
-            viewModel.startListening()
+            if (action != null) action() else viewModel.startListening()
         } else {
             viewModel.onMicPermissionDenied()
         }
     }
 
-    val requestMicAndStart: () -> Unit = {
+    fun requestMicThen(action: (() -> Unit)?) {
         val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         if (granted) {
             viewModel.onMicPermissionGranted()
-            viewModel.startListening()
+            if (action != null) action() else viewModel.startListening()
         } else {
             // 기능 사용 시점(말하기 버튼을 처음 누를 때)에만 마이크 권한을 요청한다.
+            pendingMicAction = action ?: { viewModel.startListening() }
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
+    }
+
+    val requestMicAndStart: () -> Unit = { requestMicThen(null) }
+    val requestPartnerMicAndStart: () -> Unit = { requestMicThen { viewModel.startListeningAsPartner() } }
+    val onPartnerMic: () -> Unit = {
+        if (state.isListeningIn(state.partnerLanguage)) viewModel.stopListening() else requestPartnerMicAndStart()
     }
 
     if (state.showTextInputDialog) {
@@ -160,7 +176,12 @@ fun MainScreen(
                             .weight(1f)
                             .verticalScroll(rememberScrollState()),
                     ) {
-                        PartnerResultPanel(state = state, viewModel = viewModel, modifier = partnerPanelModifier)
+                        PartnerResultPanel(
+                            state = state,
+                            viewModel = viewModel,
+                            onPartnerMic = onPartnerMic,
+                            modifier = partnerPanelModifier,
+                        )
                         ControlsSection(
                             state = state,
                             viewModel = viewModel,
@@ -169,7 +190,12 @@ fun MainScreen(
                         MyResultPanel(state = state, viewModel = viewModel, modifier = myPanelModifier)
                     }
                 } else {
-                    PartnerResultPanel(state = state, viewModel = viewModel, modifier = partnerPanelModifier)
+                    PartnerResultPanel(
+                        state = state,
+                        viewModel = viewModel,
+                        onPartnerMic = onPartnerMic,
+                        modifier = partnerPanelModifier,
+                    )
                     ControlsSection(
                         state = state,
                         viewModel = viewModel,
@@ -237,8 +263,10 @@ private fun HeaderRow(state: MainUiState, onOpenSettings: () -> Unit) {
 private fun PartnerResultPanel(
     state: MainUiState,
     viewModel: MainViewModel,
+    onPartnerMic: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val partner = state.partnerLanguage
     ResultPanel(
         text = state.topText,
         language = state.topLanguage,
@@ -246,6 +274,8 @@ private fun PartnerResultPanel(
         rotated = true,
         fontScale = state.fontScale,
         onReplay = viewModel::replayTop,
+        partnerMicLabel = MainLayoutSpec.partnerMicLabel(partner, listening = state.isListeningIn(partner)),
+        onPartnerMic = onPartnerMic,
         modifier = modifier,
     )
 }
@@ -276,6 +306,8 @@ private fun ResultPanel(
     fontScale: FontScaleOption,
     onReplay: () -> Unit,
     modifier: Modifier = Modifier,
+    partnerMicLabel: String? = null,
+    onPartnerMic: (() -> Unit)? = null,
 ) {
     Surface(
         modifier = modifier.padding(horizontal = 12.dp, vertical = 4.dp),
@@ -299,7 +331,14 @@ private fun ResultPanel(
                     )
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 8.dp)
-                    .padding(bottom = if (text.isNotBlank()) 44.dp else 0.dp),
+                    .padding(
+                        top = if (partnerMicLabel != null) MainLayoutSpec.PANEL_BUTTON_RESERVED_DP.dp else 0.dp,
+                        bottom = if (text.isNotBlank() || partnerMicLabel != null) {
+                            MainLayoutSpec.PANEL_BUTTON_RESERVED_DP.dp
+                        } else {
+                            0.dp
+                        },
+                    ),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
@@ -326,6 +365,27 @@ private fun ResultPanel(
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
                         textAlign = TextAlign.Center,
+                    )
+                }
+            }
+            if (partnerMicLabel != null && onPartnerMic != null) {
+                // 상대방이 자기 쪽(화면 위쪽)에서 누를 수 있도록 버튼도 180° 회전해 왼쪽 위에 둔다.
+                // 회전 후 상대방 눈에는 오른쪽 아래(자기 몸 가까이)에 오른쪽으로 읽히게 보인다.
+                OutlinedButton(
+                    onClick = onPartnerMic,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(4.dp)
+                        .graphicsLayer { rotationZ = ResultTextSizing.TOP_PANEL_ROTATION_DEGREES }
+                        .heightIn(min = MainLayoutSpec.PARTNER_MIC_BUTTON_MIN_TOUCH_DP.dp)
+                        .height(MainLayoutSpec.PARTNER_MIC_BUTTON_HEIGHT_DP.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = partnerMicLabel,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
                     )
                 }
             }
@@ -390,6 +450,12 @@ private fun ControlsSection(
         ) {
             MicButton(
                 isListening = state.isListening,
+                label = MainLayoutSpec.centerMicLabel(
+                    mode = state.mode,
+                    direction = state.manualDirection,
+                    partner = partner,
+                    listening = state.isListening,
+                ),
                 onClick = { if (state.isListening) viewModel.stopListening() else requestMicAndStart() },
                 modifier = Modifier.weight(1.25f),
             )
@@ -542,6 +608,7 @@ private fun ControlsSection(
 @Composable
 private fun MicButton(
     isListening: Boolean,
+    label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -558,7 +625,7 @@ private fun MicButton(
         contentPadding = PaddingValues(horizontal = 12.dp),
     ) {
         Text(
-            text = if (isListening) "■ 중지" else "🎤 말하기",
+            text = label,
             fontSize = 18.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1,

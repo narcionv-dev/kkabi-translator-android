@@ -188,6 +188,8 @@ class FakeSpeechEngine : SpeechEngine {
     var available = true
     var cancelCount = 0
     var destroyCount = 0
+    /** true면 [recognize]가 취소될 때까지 멈춰 있어 "듣는 중" 상태를 검사할 수 있다. */
+    var holdRecognition = false
 
     fun enqueue(language: AppLanguage, text: String, confidence: Float = 0.9f) {
         enqueueResult(language, Result.success(SpeechRecognitionResult(text, confidence)))
@@ -206,6 +208,7 @@ class FakeSpeechEngine : SpeechEngine {
     override suspend fun recognize(language: AppLanguage): SpeechRecognitionResult {
         requestedLanguages.add(language)
         if (!available) throw SpeechRecognitionError.Unavailable
+        if (holdRecognition) kotlinx.coroutines.awaitCancellation()
         val result = queued[language]?.removeFirstOrNull() ?: Result.failure(SpeechRecognitionError.NoMatch)
         return result.getOrThrow()
     }
