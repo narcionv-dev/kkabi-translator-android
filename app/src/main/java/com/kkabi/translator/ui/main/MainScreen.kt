@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,6 +27,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -34,24 +37,18 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,7 +59,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -71,21 +67,25 @@ import com.kkabi.translator.domain.model.AppLanguage
 import com.kkabi.translator.domain.model.FontScaleOption
 import com.kkabi.translator.domain.model.InputMode
 import com.kkabi.translator.domain.model.TranslationDirection
-import com.kkabi.translator.translation.ModelState
 
 /**
- * 메인 통역 화면.
+ * 메인 통역 화면 — 세로 배치(위 → 아래).
  *
- * 위 = 상대 언어(상대가 마주 읽도록 텍스트 영역만 180° 회전), 아래 = 한국어.
- * 가운데 아래에 큰 마이크 버튼, 자동/수동 토글, 텍스트 대체 입력, 카메라·기록·자주 쓰는 말 진입,
- * 맨 아래 고정 언어 선택 바.
+ * 1. 헤더(제목 · 오프라인/모델 상태 · 설정) — 최소 높이
+ * 2. **상대방이 보는 창** — 상대 언어, 텍스트 영역만 180° 회전(다시 듣기 버튼은 그대로)
+ * 3. **가운데 조작부** — 작은 `🎤 말하기` 버튼 + 한 줄 `자동 | 수동` 세그먼트, 상태 표시·안내 배너
+ * 4. **내가 보는 창 (한국어)**
+ * 5. 하단 액션 바 1줄 — `📷 카메라` | `🕘 기록` | `⌨ 텍스트 입력`
+ * 6. 맨 아래 고정 언어 선택 바
+ *
+ * 두 번역 창이 남는 세로 공간을 나눠 갖도록(weight 1f) 조작부를 컴팩트하게 유지한다.
+ * 작은 화면에서는 같은 순서를 세로 스크롤로 보여 준다.
  */
 @Composable
 fun MainScreen(
     viewModel: MainViewModel,
     onOpenCamera: () -> Unit,
     onOpenHistory: () -> Unit,
-    onOpenPhrases: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -139,43 +139,50 @@ fun MainScreen(
             .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
-            val compact = maxHeight < 620.dp
+            val compact = maxHeight < MainLayoutSpec.COMPACT_HEIGHT_THRESHOLD_DP.dp
             Column(Modifier.fillMaxSize()) {
                 HeaderRow(state = state, onOpenSettings = onOpenSettings)
+
+                val partnerPanelModifier = if (compact) {
+                    Modifier.fillMaxWidth().height(MainLayoutSpec.COMPACT_PANEL_HEIGHT_DP.dp)
+                } else {
+                    Modifier.fillMaxWidth().weight(1f)
+                }
+                val myPanelModifier = if (compact) {
+                    Modifier.fillMaxWidth().height(MainLayoutSpec.COMPACT_PANEL_HEIGHT_DP.dp)
+                } else {
+                    Modifier.fillMaxWidth().weight(1f)
+                }
+
                 if (compact) {
                     Column(
                         modifier = Modifier
                             .weight(1f)
                             .verticalScroll(rememberScrollState()),
                     ) {
-                        ResultPanels(state = state, viewModel = viewModel, compact = true, modifier = Modifier.fillMaxWidth())
+                        PartnerResultPanel(state = state, viewModel = viewModel, modifier = partnerPanelModifier)
                         ControlsSection(
                             state = state,
                             viewModel = viewModel,
                             requestMicAndStart = requestMicAndStart,
-                            onOpenCamera = onOpenCamera,
-                            onOpenHistory = onOpenHistory,
-                            onOpenPhrases = onOpenPhrases,
-                            compact = true,
                         )
+                        MyResultPanel(state = state, viewModel = viewModel, modifier = myPanelModifier)
                     }
                 } else {
-                    ResultPanels(
-                        state = state,
-                        viewModel = viewModel,
-                        compact = false,
-                        modifier = Modifier.fillMaxWidth().weight(1f),
-                    )
+                    PartnerResultPanel(state = state, viewModel = viewModel, modifier = partnerPanelModifier)
                     ControlsSection(
                         state = state,
                         viewModel = viewModel,
                         requestMicAndStart = requestMicAndStart,
-                        onOpenCamera = onOpenCamera,
-                        onOpenHistory = onOpenHistory,
-                        onOpenPhrases = onOpenPhrases,
-                        compact = false,
                     )
+                    MyResultPanel(state = state, viewModel = viewModel, modifier = myPanelModifier)
                 }
+
+                BottomActionBar(
+                    onOpenCamera = onOpenCamera,
+                    onOpenHistory = onOpenHistory,
+                    onOpenTextInput = viewModel::openTextInput,
+                )
                 LanguageBar(
                     partnerLanguage = state.partnerLanguage,
                     enabled = !state.isListening,
@@ -186,25 +193,27 @@ fun MainScreen(
     }
 }
 
-// --------------------------------------------------------------------------- 상단바
+// --------------------------------------------------------------------------- 헤더
 
 @Composable
 private fun HeaderRow(state: MainUiState, onOpenSettings: () -> Unit) {
     val banner = ModelReadiness.describe(state.partnerLanguage, state.modelStates, state.isOnline)
     Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp),
+        modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 2.dp, top = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
             Text(
                 text = "까비 통역기",
-                style = MaterialTheme.typography.titleLarge,
+                fontSize = 18.sp,
+                lineHeight = 22.sp,
+                fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary,
             )
             Text(
                 text = "${banner.titleWithIcon} · ${banner.subtitle}",
-                fontSize = 14.sp,
-                lineHeight = 18.sp,
+                fontSize = 12.sp,
+                lineHeight = 15.sp,
                 color = if (banner.kind == ModelReadinessKind.READY_OFFLINE) {
                     MaterialTheme.colorScheme.primary
                 } else {
@@ -212,49 +221,50 @@ private fun HeaderRow(state: MainUiState, onOpenSettings: () -> Unit) {
                 },
             )
         }
-        IconButton(onClick = onOpenSettings, modifier = Modifier.size(56.dp)) {
+        IconButton(onClick = onOpenSettings, modifier = Modifier.size(48.dp)) {
             Icon(
                 imageVector = Icons.Default.Settings,
                 contentDescription = "설정",
-                modifier = Modifier.size(30.dp),
+                modifier = Modifier.size(24.dp),
             )
         }
     }
 }
 
-// --------------------------------------------------------------------------- 결과 영역
+// --------------------------------------------------------------------------- 번역 창 (위 상대방 · 아래 내가 보는 창)
 
 @Composable
-private fun ResultPanels(
+private fun PartnerResultPanel(
     state: MainUiState,
     viewModel: MainViewModel,
-    compact: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    Column(modifier = modifier) {
-        ResultPanel(
-            text = state.topText,
-            language = state.topLanguage,
-            placeholder = "상대방 언어 번역이 여기에 표시됩니다",
-            rotated = true,
-            fontScale = state.fontScale,
-            onReplay = viewModel::replayTop,
-            modifier = if (compact) Modifier.fillMaxWidth().height(150.dp) else Modifier.fillMaxWidth().weight(1f),
-        )
-        HorizontalDivider(
-            modifier = Modifier.padding(horizontal = 24.dp),
-            color = MaterialTheme.colorScheme.outlineVariant,
-        )
-        ResultPanel(
-            text = state.bottomText,
-            language = AppLanguage.KOREAN,
-            placeholder = "한국어 번역이 여기에 표시됩니다",
-            rotated = false,
-            fontScale = state.fontScale,
-            onReplay = viewModel::replayBottom,
-            modifier = if (compact) Modifier.fillMaxWidth().height(150.dp) else Modifier.fillMaxWidth().weight(1f),
-        )
-    }
+    ResultPanel(
+        text = state.topText,
+        language = state.topLanguage,
+        placeholder = "상대방 언어 번역이 여기에 표시됩니다",
+        rotated = true,
+        fontScale = state.fontScale,
+        onReplay = viewModel::replayTop,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun MyResultPanel(
+    state: MainUiState,
+    viewModel: MainViewModel,
+    modifier: Modifier = Modifier,
+) {
+    ResultPanel(
+        text = state.bottomText,
+        language = AppLanguage.KOREAN,
+        placeholder = "한국어 번역이 여기에 표시됩니다",
+        rotated = false,
+        fontScale = state.fontScale,
+        onReplay = viewModel::replayBottom,
+        modifier = modifier,
+    )
 }
 
 @Composable
@@ -268,7 +278,7 @@ private fun ResultPanel(
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        modifier = modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+        modifier = modifier.padding(horizontal = 12.dp, vertical = 4.dp),
         shape = RoundedCornerShape(24.dp),
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 2.dp,
@@ -288,22 +298,22 @@ private fun ResultPanel(
                         },
                     )
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
                     .padding(bottom = if (text.isNotBlank()) 44.dp else 0.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
                     text = language.displayName,
-                    fontSize = 16.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.primary,
                 )
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(4.dp))
                 if (text.isBlank()) {
                     Text(
                         text = placeholder,
-                        fontSize = 20.sp,
-                        lineHeight = 26.sp,
+                        fontSize = 18.sp,
+                        lineHeight = 24.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                     )
@@ -332,177 +342,60 @@ private fun ResultPanel(
     }
 }
 
-// --------------------------------------------------------------------------- 조작 영역
+// --------------------------------------------------------------------------- 가운데 조작부 (슬림)
 
 @Composable
 private fun ControlsSection(
     state: MainUiState,
     viewModel: MainViewModel,
     requestMicAndStart: () -> Unit,
-    onOpenCamera: () -> Unit,
-    onOpenHistory: () -> Unit,
-    onOpenPhrases: () -> Unit,
-    compact: Boolean,
 ) {
     val partner = state.partnerLanguage
     Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        // 상태 표시: 아이콘 + 문구 (색만으로 구분하지 않음). 자동 모드 감지 문구는 같은 띠에 합친다.
         val detectionLabel = MainStatusText.detectionLabel(state.detection, partner, state.mode, state.translationState)
-        if (detectionLabel != null) {
-            Text(
-                text = "🔄 $detectionLabel",
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.secondary,
-            )
-        }
-
-        // 상태 표시: 아이콘 + 문구 (색만으로 구분하지 않음)
         val status = MainStatusText.describe(state.translationState, partner)
+        val statusLine = buildString {
+            if (detectionLabel != null) append("🔄 ").append(detectionLabel).append(" · ")
+            append(status.icon).append(" ").append(status.text)
+        }
         Surface(
             color = if (status.isError) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.secondaryContainer,
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(10.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text(
-                text = "${status.icon} ${status.text}",
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                fontSize = 18.sp,
-                lineHeight = 24.sp,
+                text = statusLine,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                fontSize = 14.sp,
+                lineHeight = 18.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = if (status.isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSecondaryContainer,
+                color = if (status.isError) {
+                    MaterialTheme.colorScheme.onErrorContainer
+                } else {
+                    MaterialTheme.colorScheme.onSecondaryContainer
+                },
                 textAlign = TextAlign.Center,
             )
         }
 
-        // 자동 감지 실패 → 사용자가 직접 방향을 골라 다시 번역
-        val translationState = state.translationState
-        if (translationState is TranslationUiState.Error &&
-            translationState.kind == TranslationErrorKind.LANGUAGE_DETECT_FAILED &&
-            translationState.pendingText != null
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedButton(
-                    onClick = { viewModel.retryPendingAs(AppLanguage.KOREAN) },
-                    modifier = Modifier.weight(1f).heightIn(min = 52.dp),
-                ) {
-                    Text("한국어로 말했어요", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-                }
-                OutlinedButton(
-                    onClick = { viewModel.retryPendingAs(partner) },
-                    modifier = Modifier.weight(1f).heightIn(min = 52.dp),
-                ) {
-                    Text("${partner.koreanName}로 말했어요", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-                }
-            }
-        }
-
-        // 마이크 권한 거부 → 텍스트 입력·권한 다시 요청
-        if (state.micPermissionDenied) {
-            Card(Modifier.fillMaxWidth().padding(top = 6.dp), shape = RoundedCornerShape(14.dp)) {
-                Column(Modifier.padding(12.dp)) {
-                    Text("🎤 마이크를 사용할 수 없습니다.", fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                    Text(
-                        "텍스트로 입력하거나 권한을 다시 요청해 주세요.",
-                        fontSize = 15.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = viewModel::openTextInput,
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                        ) { Text("⌨ 텍스트로 입력", fontSize = 16.sp) }
-                        OutlinedButton(
-                            onClick = requestMicAndStart,
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                        ) { Text("권한 다시 요청", fontSize = 16.sp) }
-                    }
-                }
-            }
-        }
-
-        // 번역 모델 없음 → 다운로드 안내
-        if (state.isDownloadingPairModel) {
-            Card(Modifier.fillMaxWidth().padding(top = 6.dp), shape = RoundedCornerShape(14.dp)) {
-                Column(Modifier.padding(12.dp)) {
-                    Text("⏳ 번역 모델 다운로드 중...", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                    LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
-                    Text("Wi-Fi 연결을 권장합니다.", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        } else if (state.missingModelsForPair.isNotEmpty()) {
-            Card(Modifier.fillMaxWidth().padding(top = 6.dp), shape = RoundedCornerShape(14.dp)) {
-                Column(Modifier.padding(12.dp)) {
-                    Text(
-                        text = "⚠ 이 언어의 오프라인 번역 모델이 필요합니다. (${state.missingModelsForPair.joinToString(", ") { it.koreanName }})",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Button(
-                        onClick = viewModel::downloadPairModels,
-                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp),
-                    ) { Text("⬇️ 번역 모델 다운로드", fontSize = 17.sp) }
-                }
-            }
-        }
-
-        state.modelDownloadError?.let { error ->
-            Surface(
-                color = MaterialTheme.colorScheme.errorContainer,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(12.dp)).clickable(onClick = viewModel::dismissModelDownloadError),
-            ) {
-                Text(
-                    text = "⚠️ $error (눌러서 닫기)",
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    fontSize = 15.sp,
-                    modifier = Modifier.padding(10.dp),
-                )
-            }
-        }
-
-        // TTS 미지원 안내
-        if (state.partnerTtsSupported == false) {
-            Surface(
-                color = MaterialTheme.colorScheme.secondaryContainer,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-            ) {
-                Text(
-                    text = "🔇 이 언어의 음성 출력을 사용할 수 없습니다. 설정 > TTS 음성 데이터 설치에서 음성 데이터를 설치해 주세요.",
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    fontSize = 15.sp,
-                    modifier = Modifier.padding(10.dp),
-                )
-            }
-        }
-
-        // 자동 / 수동 토글
+        // 작아진 말하기 버튼 + 한 줄 자동 | 수동 세그먼트 토글
         Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            ModeOptionCard(
-                icon = "🔄",
-                title = "자동",
-                subtitle = "말한 언어를 감지해 번역",
-                selected = state.mode == InputMode.AUTO,
-                showSubtitle = !compact,
-                onClick = { viewModel.setMode(InputMode.AUTO) },
-                modifier = Modifier.weight(1f),
+            MicButton(
+                isListening = state.isListening,
+                onClick = { if (state.isListening) viewModel.stopListening() else requestMicAndStart() },
+                modifier = Modifier.weight(1.25f),
             )
-            ModeOptionCard(
-                icon = "👉",
-                title = "수동",
-                subtitle = "직접 방향 선택",
-                selected = state.mode == InputMode.MANUAL,
-                showSubtitle = !compact,
-                onClick = { viewModel.setMode(InputMode.MANUAL) },
+            ModeSegmentedToggle(
+                mode = state.mode,
+                onSelect = viewModel::setMode,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -511,7 +404,7 @@ private fun ControlsSection(
         if (state.mode == InputMode.MANUAL) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 DirectionButton(
                     label = "한국어 → ${partner.nativeName}",
@@ -528,53 +421,121 @@ private fun ControlsSection(
             }
         }
 
-        // 큰 마이크 버튼 + 텍스트 대체 입력
-        if (compact) {
+        // 자동 감지 실패 → 사용자가 직접 방향을 골라 다시 번역
+        val translationState = state.translationState
+        if (translationState is TranslationUiState.Error &&
+            translationState.kind == TranslationErrorKind.LANGUAGE_DETECT_FAILED &&
+            translationState.pendingText != null
+        ) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                MicButton(
-                    isListening = state.isListening,
-                    onClick = { if (state.isListening) viewModel.stopListening() else requestMicAndStart() },
-                    height = 64.dp,
-                    modifier = Modifier.weight(2f),
-                )
                 OutlinedButton(
-                    onClick = viewModel::openTextInput,
-                    modifier = Modifier.weight(1f).heightIn(min = 64.dp),
-                    shape = RoundedCornerShape(18.dp),
+                    onClick = { viewModel.retryPendingAs(AppLanguage.KOREAN) },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                 ) {
-                    Text("⌨ 텍스트", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    Text("한국어로 말했어요", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
                 }
-            }
-        } else {
-            MicButton(
-                isListening = state.isListening,
-                onClick = { if (state.isListening) viewModel.stopListening() else requestMicAndStart() },
-                height = 104.dp,
-                modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-            )
-            OutlinedButton(
-                onClick = viewModel::openTextInput,
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 52.dp),
-                shape = RoundedCornerShape(16.dp),
-            ) {
-                Text("⌨ 텍스트로 입력", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                OutlinedButton(
+                    onClick = { viewModel.retryPendingAs(partner) },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                ) {
+                    Text("${partner.koreanName}로 말했어요", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+                }
             }
         }
 
-        // 카메라 · 기록 · 자주 쓰는 말
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            ShortcutButton("📷", "카메라", onOpenCamera, Modifier.weight(1f))
-            ShortcutButton("🕘", "기록", onOpenHistory, Modifier.weight(1f))
-            ShortcutButton("💬", "자주 쓰는 말", onOpenPhrases, Modifier.weight(1f))
+        // 마이크 권한 거부 → 텍스트 입력·권한 다시 요청 (컴팩트 카드)
+        if (state.micPermissionDenied) {
+            Card(Modifier.fillMaxWidth().padding(top = 6.dp), shape = RoundedCornerShape(12.dp)) {
+                Column(Modifier.padding(8.dp)) {
+                    Text("🎤 마이크를 사용할 수 없습니다.", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "텍스트로 입력하거나 권한을 다시 요청해 주세요.",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = viewModel::openTextInput,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                        ) { Text("⌨ 텍스트로 입력", fontSize = 14.sp) }
+                        OutlinedButton(
+                            onClick = requestMicAndStart,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                        ) { Text("권한 다시 요청", fontSize = 14.sp) }
+                    }
+                }
+            }
         }
-        Spacer(Modifier.height(8.dp))
+
+        // 번역 모델 없음 → 다운로드 안내 (컴팩트 카드)
+        if (state.isDownloadingPairModel) {
+            Card(Modifier.fillMaxWidth().padding(top = 6.dp), shape = RoundedCornerShape(12.dp)) {
+                Column(Modifier.padding(8.dp)) {
+                    Text("⏳ 번역 모델 다운로드 중...", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 4.dp))
+                    Text("Wi-Fi 연결을 권장합니다.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        } else if (state.missingModelsForPair.isNotEmpty()) {
+            Card(Modifier.fillMaxWidth().padding(top = 6.dp), shape = RoundedCornerShape(12.dp)) {
+                Column(Modifier.padding(8.dp)) {
+                    Text(
+                        text = "⚠ 이 언어의 오프라인 번역 모델이 필요합니다. (${state.missingModelsForPair.joinToString(", ") { it.koreanName }})",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Button(
+                        onClick = viewModel::downloadPairModels,
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp).heightIn(min = 48.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    ) { Text("⬇️ 번역 모델 다운로드", fontSize = 14.sp) }
+                }
+            }
+        }
+
+        state.modelDownloadError?.let { error ->
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = viewModel::dismissModelDownloadError),
+            ) {
+                Text(
+                    text = "⚠️ $error (눌러서 닫기)",
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                )
+            }
+        }
+
+        // TTS 미지원 안내
+        if (state.partnerTtsSupported == false) {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+            ) {
+                Text(
+                    text = "🔇 이 언어의 음성 출력을 사용할 수 없습니다. 설정 > TTS 음성 데이터 설치에서 음성 데이터를 설치해 주세요.",
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                )
+            }
+        }
+
+        Spacer(Modifier.height(4.dp))
     }
 }
 
@@ -582,83 +543,84 @@ private fun ControlsSection(
 private fun MicButton(
     isListening: Boolean,
     onClick: () -> Unit,
-    height: Dp,
     modifier: Modifier = Modifier,
 ) {
     Button(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 56.dp).height(height),
-        shape = RoundedCornerShape(32.dp),
+        modifier = modifier
+            .heightIn(min = MainLayoutSpec.MIC_BUTTON_MIN_TOUCH_DP.dp)
+            .height(MainLayoutSpec.MIC_BUTTON_HEIGHT_DP.dp),
+        shape = RoundedCornerShape(27.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = if (isListening) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
             contentColor = if (isListening) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onPrimary,
         ),
-        contentPadding = PaddingValues(horizontal = 16.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp),
     ) {
         Text(
             text = if (isListening) "■ 중지" else "🎤 말하기",
-            fontSize = if (height >= 90.dp) 28.sp else 22.sp,
+            fontSize = 18.sp,
             fontWeight = FontWeight.Bold,
+            maxLines = 1,
         )
     }
 }
 
 @Composable
-private fun ShortcutButton(
-    icon: String,
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    OutlinedButton(
-        onClick = onClick,
-        modifier = modifier.heightIn(min = 60.dp),
-        shape = RoundedCornerShape(16.dp),
-        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(icon, fontSize = 20.sp)
-            Spacer(Modifier.width(4.dp))
-            Text(label, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-        }
-    }
-}
-
-@Composable
-private fun ModeOptionCard(
-    icon: String,
-    title: String,
-    subtitle: String,
-    selected: Boolean,
-    showSubtitle: Boolean,
-    onClick: () -> Unit,
+private fun ModeSegmentedToggle(
+    mode: InputMode,
+    onSelect: (InputMode) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val shape = RoundedCornerShape(14.dp)
     Surface(
         shape = shape,
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            width = if (selected) 2.dp else 1.dp,
-            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-        ),
-        modifier = modifier.clip(shape).clickable(role = Role.RadioButton, onClick = onClick),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier.heightIn(min = MainLayoutSpec.MODE_TOGGLE_HEIGHT_DP.dp).clip(shape),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp).heightIn(min = 52.dp),
+            modifier = Modifier.selectableGroup().height(MainLayoutSpec.MODE_TOGGLE_HEIGHT_DP.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            RadioButton(selected = selected, onClick = null)
-            Column(Modifier.weight(1f)) {
-                Text("$icon $title", fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                if (showSubtitle) {
-                    Text(subtitle, fontSize = 13.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            if (selected) {
-                Text("✓", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-            }
+            ModeSegment(
+                label = MainLayoutSpec.MODE_LABELS[0],
+                selected = mode == InputMode.AUTO,
+                onClick = { onSelect(InputMode.AUTO) },
+                modifier = Modifier.weight(1f),
+            )
+            Box(Modifier.width(1.dp).height(26.dp).background(MaterialTheme.colorScheme.outlineVariant))
+            ModeSegment(
+                label = MainLayoutSpec.MODE_LABELS[1],
+                selected = mode == InputMode.MANUAL,
+                onClick = { onSelect(InputMode.MANUAL) },
+                modifier = Modifier.weight(1f),
+            )
         }
+    }
+}
+
+@Composable
+private fun ModeSegment(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .fillMaxHeight()
+            .background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = if (selected) "✓ $label" else label,
+            fontSize = 15.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
     }
 }
 
@@ -674,20 +636,60 @@ private fun DirectionButton(
         shape = shape,
         color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
-        modifier = modifier.clip(shape).clickable(role = Role.RadioButton, onClick = onClick),
+        modifier = modifier.clip(shape).selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
     ) {
-        Text(
-            text = if (selected) "✓ $label" else label,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 12.dp).heightIn(min = 28.dp),
-            fontSize = 16.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
-            textAlign = TextAlign.Center,
-        )
+        Box(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = if (selected) "✓ $label" else label,
+                fontSize = 14.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+            )
+        }
     }
 }
 
-// --------------------------------------------------------------------------- 하단 고정 언어 선택 바
+// --------------------------------------------------------------------------- 하단 액션 바 · 언어 선택 바
+
+@Composable
+private fun BottomActionBar(
+    onOpenCamera: () -> Unit,
+    onOpenHistory: () -> Unit,
+    onOpenTextInput: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        ShortcutButton("📷", MainLayoutSpec.ACTION_BAR_LABELS[0], onOpenCamera, Modifier.weight(1f))
+        ShortcutButton("🕘", MainLayoutSpec.ACTION_BAR_LABELS[1], onOpenHistory, Modifier.weight(1f))
+        ShortcutButton("⌨", MainLayoutSpec.ACTION_BAR_LABELS[2], onOpenTextInput, Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun ShortcutButton(
+    icon: String,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    OutlinedButton(
+        onClick = onClick,
+        modifier = modifier.heightIn(min = MainLayoutSpec.ACTION_BAR_BUTTON_HEIGHT_DP.dp),
+        shape = RoundedCornerShape(14.dp),
+        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+    ) {
+        Text(icon, fontSize = 16.sp, maxLines = 1)
+        Spacer(Modifier.width(3.dp))
+        Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    }
+}
 
 @Composable
 private fun LanguageBar(

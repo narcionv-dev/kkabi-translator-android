@@ -43,7 +43,6 @@ fun TranslatorNavHost(container: AppContainer) {
                 viewModel = viewModel,
                 onOpenCamera = { navController.navigate(TranslatorRoutes.CAMERA) },
                 onOpenHistory = { navController.navigate(TranslatorRoutes.HISTORY) },
-                onOpenPhrases = { navController.navigate(TranslatorRoutes.PHRASES) },
                 onOpenSettings = { navController.navigate(TranslatorRoutes.SETTINGS) },
             )
         }

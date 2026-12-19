@@ -30,6 +30,12 @@ interface TtsEngine {
     /** 언어별 음성 출력 사용 가능 여부(아직 확인 전이면 비어 있음). */
     val availability: StateFlow<Map<AppLanguage, Boolean>>
 
+    /**
+     * 엔진이 아직 만들어지지 않았거나 이전에 해제된 상태면 다시 초기화를 시작한다.
+     * 화면 진입 시처럼 발화 전에 미리 준비해 둘 때 부른다(기본 구현은 아무 것도 하지 않음).
+     */
+    fun ensureInitialized() {}
+
     /** TTS 초기화를 잠깐 기다린다. */
     suspend fun awaitReady(timeoutMillis: Long = 2_500L): Boolean =
         withTimeoutOrNull(timeoutMillis) { isReady.filter { it }.first() } ?: isReady.value
