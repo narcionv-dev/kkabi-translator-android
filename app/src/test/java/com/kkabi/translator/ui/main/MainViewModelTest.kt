@@ -592,6 +592,14 @@ class MainViewModelTest {
     }
 
     @Test
+    fun `screen entry ensures tts engine is initialized again`() = runTest {
+        val tts = FakeTtsEngine()
+        Fixture(manualSettings(), tts = tts)
+
+        assertEquals(1, tts.ensureInitializedCount)
+    }
+
+    @Test
     fun `online state and font scale are exposed to the screen`() = runTest {
         val connectivity = FakeConnectivityObserver(initial = true)
         val store = InMemorySettingsStore(manualSettings())

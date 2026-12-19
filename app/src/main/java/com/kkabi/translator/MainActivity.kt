@@ -17,6 +17,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 최근 앱에서 다시 열어 TTS 엔진이 이전에 release()된 상태로 남아 있어도 화면 진입 시 다시 초기화한다.
+        container.ttsEngine.ensureInitialized()
         setContent {
             KkabiTranslatorTheme {
                 Surface(
@@ -32,6 +34,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         // 화면 회전 등 구성 변경이 아닌 실제 종료일 때만 TTS·음성 인식 자원을 정리한다.
+        // (프로세스가 살아 남아 최근 앱에서 다시 열리면 위 ensureInitialized()·awaitReady()가 다시 초기화한다.)
         if (!isChangingConfigurations) {
             container.release()
         }

@@ -242,6 +242,11 @@ class FakeTtsEngine : TtsEngine {
     var resultProvider: (String, AppLanguage) -> TtsResult = { _, _ -> TtsResult.Completed }
     var stopCount = 0
     var releaseCount = 0
+    var ensureInitializedCount = 0
+
+    override fun ensureInitialized() {
+        ensureInitializedCount++
+    }
 
     override suspend fun speak(text: String, language: AppLanguage, speed: TtsSpeed): TtsResult {
         spoken.add(Triple(text, language, speed))

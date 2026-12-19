@@ -61,6 +61,8 @@ class MainViewModel(
     private var textInputJob: Job? = null
 
     init {
+        // 화면에 들어올 때 이전에 해제된 TTS 엔진도 다시 초기화해 둔다(최근 앱 재진입 대비).
+        ttsEngine.ensureInitialized()
         viewModelScope.launch {
             settingsStore.settings.collect { applySettings(it) }
         }

@@ -15,18 +15,20 @@ app/src/main/java/com/kkabi/translator/
 │                                AppPreferences(DataStore) · HistoryRepository · PhraseRepository
 ├─ translation/                  TranslationEngine · MlKitTranslationEngine(기본) · RemoteTranslationEngine(교체용) · ModelState
 ├─ speech/                       SpeechEngine · AndroidSpeechRecognizer · TtsEngine · AndroidTtsEngine
+│                                TtsLanguageProbe(프로브 후 기본 locale 복원) · TtsLifecycle(재초기화 상태 기계)
 │                                LanguageDetector · ScriptLanguageHeuristics · LanguageDecisionCombiner · AutoLanguagePolicy · AutoRecognitionPolicy
 ├─ ocr/                          OcrEngine · MlKitOcrEngine · OcrLanguageSupport · OcrLineMatcher · OcrModels
-├─ ui/main/                      MainScreen · MainViewModel · MainUiState · MainStatusText · ResultTextSizing · ModelReadiness
+├─ ui/main/                      MainScreen · MainViewModel · MainUiState · MainLayoutSpec · MainStatusText · ResultTextSizing · ModelReadiness
 ├─ ui/camera/                    CameraScreen · CameraViewModel
 ├─ ui/history/ · ui/phrases/ · ui/settings/(Settings·ModelManagement) · ui/components/ · ui/theme/
 └─ util/                         TaskExtensions · ImageDecoder · ConnectivityObserver · Formatters
-app/src/test/java/com/kkabi/translator/   JVM 단위 테스트 18파일(142개) + fakes/Fakes.kt · MainDispatcherRule
+app/src/test/java/com/kkabi/translator/   JVM 단위 테스트 21파일(159개) + fakes/Fakes.kt · MainDispatcherRule
 ```
 
 ## 주요 심볼 위치 (대략 줄)
-- `ui/main/MainViewModel.kt`(828) — `dismissInitialModelPrompt` L134 · `downloadModel` L151 · `downloadPairModels` L156 · `setMode` L184 · `setManualDirection` L197 · `selectPartnerLanguage` L209 · `startListening` L241 · `stopListening` L289 · `replayTop/Bottom` L588/592 · `retryPendingAs` L651 · `submitTextInput` L720
-- `ui/main/MainScreen.kt`(888) L84 — 상단 상대언어(`rotationZ=180°`) / 하단 한국어 · 큰 🎤 말하기 버튼 · 하단 언어 바
+- `ui/main/MainViewModel.kt`(830) — init `ttsEngine.ensureInitialized()` L65 · `dismissInitialModelPrompt` L136 · `downloadModel` L153 · `downloadPairModels` L158 · `setMode` L186 · `setManualDirection` L199 · `selectPartnerLanguage` L211 · `startListening` L243 · `stopListening` L291 · `replayTop/Bottom` L590/594 · `retryPendingAs` L653 · `submitTextInput` L722
+- `ui/main/MainScreen.kt`(890) L85 — 세로 배치: 헤더 → 상대방 창(`rotationZ=180°`, weight 1f) → 가운데 조작부(작은 `🎤 말하기` 54dp + 한 줄 `자동|수동` 세그먼트, 상태・배너) → 내가 보는 창(weight 1f) → 하단 액션 바 1줄(`카메라`・`기록`・`텍스트 입력`) → 언어 바. 규격 상수는 `MainLayoutSpec`
+- `speech/AndroidTtsEngine.kt`(259) — `ensureInitialized` L68 · `onInit` L81 · `probeAvailability` L104 · `awaitReady` L147 · `release` L230
 - `ui/camera/CameraViewModel.kt`(385) — `selectPhotoLanguage` L106 · `processCapturedFile` L164 · `downloadMissingModels` L305 · `speakLine` L336
 - `translation/MlKitTranslationEngine.kt`(156) L27 · `speech/AndroidSpeechRecognizer.kt`(168) L27 · `ocr/MlKitOcrEngine.kt`(76) L24
 - `di/AppContainer.kt`(136) L38 — `translationEngine` L54 · `speechEngine` L56 · `ttsEngine` L58 · `languageDetector` L60 · `ocrEngine` L62 · `mainViewModelFactory` L66
@@ -36,6 +38,8 @@ app/src/test/java/com/kkabi/translator/   JVM 단위 테스트 18파일(142개) 
 - 번역은 ML Kit 온디바이스(모델 언어별 온디맨드 다운로드, 약 30MB) · 사진은 OCR 후 저장 안 함 · `allowBackup=false` + `data_extraction_rules.xml`
 - 러시아어는 OCR 미지원 → `"사진 인식 미지원 → 텍스트로 입력해 주세요"` 안내
 - 자동 모드: `AutoLanguagePolicy`(확신 없으면 방향 유지+수동 버튼) · `AutoRecognitionPolicy`(애매하면 반대 언어로 재인식)
+- TTS: 초기화 뒤 6개 언어 보유 여부를 프로브하고 검사 전 기본 언어(없으면 한국어)로 복원(`TtsLanguageProbe`). `MainActivity.onDestroy`에서 `release()`해도 싱글턴은 남으므로 다음 화면 진입(`MainActivity.onCreate`・`MainViewModel.init`의 `ensureInitialized`)과 `awaitReady`/`speak` 때 `TtsLifecycle` 세대로 안전하게 재초기화
+- 메인 화면 `자주 쓰는 말` 버튼은 제거(2026-12-20) — `PhrasesScreen`・`PhrasesViewModel`・`PHRASES` 라우트와 테스트는 유지
 - 권한 `RECORD_AUDIO`·`CAMERA`는 사용 시점에만 요청, 거부해도 텍스트 입력 가능 · `INTERNET`은 모델 다운로드·연결 표시용
 - release는 R8 축소 기본(`-PkkabiReleaseMinify=false`로 끔) · ABI `arm64-v8a` 전용
 
@@ -45,7 +49,7 @@ app/src/test/java/com/kkabi/translator/   JVM 단위 테스트 18파일(142개) 
 - CI 고정 키: 시크릿 `ANDROID_SIGNING_BUNDLE_BASE64`(alias `translator`) · 지문 검증값은 `.github/workflows/build-apk.yml`의 `EXPECTED_SIGNING_SHA256`
 
 ## 빌드 · 테스트 · 배포 (한 줄)
-- 단위 테스트: `./gradlew testDebugUnitTest` (142개)
+- 단위 테스트: `./gradlew testDebugUnitTest` (159개)
 - 빌드: `./gradlew assembleDebug` · `./gradlew assembleRelease` → `app/build/outputs/apk/{debug,release}/`
 - CI 동일 절차: `bash ci/ci.sh sdk | prepare-signing | test | build | verify` (`.github/workflows/build-apk.yml`이 main push·PR·수동 실행마다 호출, 아티팩트 `translator-release-apk`·`translator-debug-apk`)
 - APK 전달: PR 단계에서는 올리지 않고 `main` 병합 뒤 최종본 한 번만 전달
