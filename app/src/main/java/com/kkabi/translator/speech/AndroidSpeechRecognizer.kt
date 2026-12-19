@@ -149,7 +149,7 @@ class AndroidSpeechRecognizer(context: Context) : SpeechEngine {
     }
 
     override fun cancel() {
-        mainHandler.post {
+        val cancelAction = Runnable {
             val recognizer = activeRecognizer
             val continuation = activeContinuation
             activeRecognizer = null
@@ -165,6 +165,13 @@ class AndroidSpeechRecognizer(context: Context) : SpeechEngine {
                 }
             }
             if (continuation != null && continuation.isActive) continuation.cancel()
+        }
+        // 메인 스레드에서 부른 경우 post로 미루지 않고 바로 정리한다.
+        // post로 미루면 직후에 시작한 새 인식의 recognizer를 activeRecognizer로 읽어 취소·destroy해 버린다.
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            cancelAction.run()
+        } else {
+            mainHandler.post(cancelAction)
         }
     }
 
