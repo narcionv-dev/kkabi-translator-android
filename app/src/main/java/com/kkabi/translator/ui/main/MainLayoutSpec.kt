@@ -52,6 +52,7 @@ internal object MainLayoutSpec {
     /**
      * 가운데 `🎤 말하기` 버튼 문구.
      * 자동 모드에서는 `🎤 말하기`, 수동 모드에서는 선택한 방향의 말할 언어를 바로 보여 준다.
+     * [listening]은 듣는 중 또는 연속 대화(자동 턴 교대) 진행 중을 뜻하며, 그동안에는 `■ 중지`로 표시한다.
      */
     fun centerMicLabel(
         mode: InputMode,

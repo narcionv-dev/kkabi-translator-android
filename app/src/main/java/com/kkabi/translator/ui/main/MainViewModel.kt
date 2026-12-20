@@ -15,6 +15,7 @@ import com.kkabi.translator.domain.model.TtsSpeed
 import com.kkabi.translator.speech.AutoDecision
 import com.kkabi.translator.speech.AutoLanguagePolicy
 import com.kkabi.translator.speech.AutoRecognitionPolicy
+import com.kkabi.translator.speech.ContinuousConversationPolicy
 import com.kkabi.translator.speech.DetectionReason
 import com.kkabi.translator.speech.LanguageDetection
 import com.kkabi.translator.speech.LanguageDetector
@@ -29,16 +30,20 @@ import com.kkabi.translator.translation.TranslationException
 import com.kkabi.translator.util.ConnectivityObserver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * 메인 통역 화면의 상태·동작을 맡는다(MVVM).
  *
  * 흐름: 음성 인식 → 언어 감지(자동) → 번역 → 화면 표시 → 기록 저장 → TTS.
+ * 자동 모드에서 가운데 `🎤 말하기` 버튼을 누르면 연속 대화(자동 턴 교대)가 시작되어
+ * `■ 중지` 전까지 TTS 완료 → 에코 방지 쿨다운 → 다음 턴 인식이 자동으로 이어진다.
  * 화면 회전·설정 변경에도 상태가 유지되도록 모든 상태는 여기서 들고 있다.
  */
 class MainViewModel(
@@ -185,6 +190,10 @@ class MainViewModel(
     // ------------------------------------------------------------------ 설정 조작
 
     fun setMode(mode: InputMode) {
+        // 연속 대화는 자동 모드 전용이다. 수동으로 바꾸면 진행 중인 연속 대화를 바로 마친다.
+        if (mode != InputMode.AUTO && _uiState.value.isContinuousConversation) {
+            stopListening()
+        }
         _uiState.update { it.copy(mode = mode) }
         if (mode == InputMode.AUTO) autoLanguagePolicy.reset()
         viewModelScope.launch {
@@ -241,10 +250,19 @@ class MainViewModel(
 
     // ------------------------------------------------------------------ 음성 통역
 
+    /**
+     * 가운데 `🎤 말하기` 버튼.
+     * 자동 모드에서는 연속 대화(자동 턴 교대)를 시작하고, 수동 모드는 기존처럼 1회 인식 후 멈춘다.
+     * 대화가 진행 중이면(`■ 중지`) 즉시 멈춘다.
+     */
     fun startListening() {
-        if (speechJob?.isActive == true) {
+        if (speechJob?.isActive == true || _uiState.value.isContinuousConversation) {
             stopListening()
             return
+        }
+        val continuous = _uiState.value.mode == InputMode.AUTO
+        if (continuous) {
+            _uiState.update { it.copy(isContinuousConversation = true) }
         }
         launchSpeechPipeline(directLanguage = null)
     }
@@ -274,10 +292,15 @@ class MainViewModel(
         speechEngine.cancel()
         speakingJob?.cancel()
         ttsEngine.stop()
+        val continuous = _uiState.value.isContinuousConversation
         _uiState.update { it.copy(micPermissionDenied = false) }
         speechJob = viewModelScope.launch {
             try {
-                runSpeechPipeline(directLanguage)
+                if (continuous) {
+                    runContinuousConversation(runId, firstTurnLanguage = directLanguage)
+                } else {
+                    runSpeechPipeline(directLanguage)
+                }
             } catch (e: CancellationException) {
                 // 뒤이어 시작한 새 인식이 있으면 이전 작업의 정리로 새 상태를 지우지 않는다.
                 if (runId == speechRunId) {
@@ -287,6 +310,7 @@ class MainViewModel(
                             isListening = false,
                             isTranslating = false,
                             isSpeaking = false,
+                            isContinuousConversation = false,
                         )
                     }
                 }
@@ -301,6 +325,7 @@ class MainViewModel(
                             isListening = false,
                             isTranslating = false,
                             isSpeaking = false,
+                            isContinuousConversation = false,
                         )
                     }
                 }
@@ -315,6 +340,7 @@ class MainViewModel(
                             isListening = false,
                             isTranslating = false,
                             isSpeaking = false,
+                            isContinuousConversation = false,
                         )
                     }
                 }
@@ -322,21 +348,127 @@ class MainViewModel(
         }
     }
 
+    /** `■ 중지`·텍스트 입력 전환 등: 연속 대화 플래그를 내리고 인식·TTS를 즉시 멈춘다. */
     fun stopListening() {
         speechRunId++
         speechJob?.cancel()
         speechEngine.cancel()
+        speakingJob?.cancel()
+        ttsEngine.stop()
         _uiState.update {
             it.copy(
                 translationState = TranslationUiState.Idle,
                 isListening = false,
                 isTranslating = false,
+                isSpeaking = false,
+                isContinuousConversation = false,
                 detection = DetectionUiState.NONE,
             )
         }
     }
 
-    private suspend fun runSpeechPipeline(directLanguage: AppLanguage? = null) {
+    /**
+     * 연속 대화(자동 턴 교대) 루프.
+     *
+     * 첫 턴은 [firstTurnLanguage]가 있으면 그 언어(상단 상대방 말하기 버튼으로 끼어들 때), 없으면 한국어로 듣는다.
+     * 발화 인식 → 자동 언어 판별·번역 → 결과 표시 → **TTS 재생 완료까지 대기** → 에코 방지 쿨다운 →
+     * 방금 번역된 대상 언어로 다음 턴을 자동 시작한다. 일시적 무음은 같은 턴으로 다시 듣고,
+     * 연속 [ContinuousConversationPolicy.MAX_CONSECUTIVE_SILENCES]회 무음이면 안내와 함께 깔끔하게 마친다.
+     */
+    private suspend fun runContinuousConversation(runId: Long, firstTurnLanguage: AppLanguage?) {
+        var directTurn: AppLanguage? = firstTurnLanguage
+        var autoTurn: AppLanguage = firstTurnLanguage ?: AppLanguage.KOREAN
+        var consecutiveSilences = 0
+
+        while (runId == speechRunId && _uiState.value.isContinuousConversation) {
+            val target: AppLanguage? = try {
+                if (directTurn != null) {
+                    runSpeechPipeline(directLanguage = directTurn, continuous = true)
+                } else {
+                    runSpeechPipeline(
+                        directLanguage = null,
+                        preferredFirstLanguage = autoTurn,
+                        continuous = true,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SpeechRecognitionError) {
+                if (ContinuousConversationPolicy.isTransientSilence(e)) {
+                    consecutiveSilences++
+                    if (consecutiveSilences >= ContinuousConversationPolicy.MAX_CONSECUTIVE_SILENCES) {
+                        finishContinuousConversationBySilence()
+                        return
+                    }
+                    // 같은 턴 언어로 다시 듣는다(directTurn/autoTurn 유지).
+                    continue
+                }
+                throw e
+            }
+
+            if (target == null) {
+                // 번역 실패·언어 감지 실패 등은 이미 오류 상태로 표시된다 → 연속 대화만 끝낸다.
+                _uiState.update {
+                    it.copy(
+                        isContinuousConversation = false,
+                        isListening = false,
+                        isTranslating = false,
+                        isSpeaking = false,
+                    )
+                }
+                return
+            }
+
+            consecutiveSilences = 0
+            directTurn = null
+            awaitTtsCompletionAndCooldown()
+            autoTurn = ContinuousConversationPolicy.nextTurnLanguage(target, _uiState.value.partnerLanguage)
+        }
+    }
+
+    /** 지금 턴의 TTS([speakingJob])가 끝날 때까지 기다린 뒤 에코 방지 쿨다운을 둔다. */
+    private suspend fun awaitTtsCompletionAndCooldown() {
+        val job = speakingJob
+        if (job != null) {
+            val text = _uiState.value.lastSuccess?.translatedText.orEmpty()
+            val timeout = ContinuousConversationPolicy.ttsWaitTimeoutMillis(text)
+            val completed = withTimeoutOrNull(timeout) {
+                job.join()
+                true
+            } ?: false
+            if (!completed) {
+                // TTS 콜백이 오지 않아도 다음 턴이 이어지도록 발화를 정리한다.
+                job.cancel()
+                ttsEngine.stop()
+            }
+        }
+        delay(ContinuousConversationPolicy.ECHO_COOLDOWN_MS)
+    }
+
+    private fun finishContinuousConversationBySilence() {
+        _uiState.update {
+            it.copy(
+                translationState = TranslationUiState.Error(
+                    kind = TranslationErrorKind.NO_SPEECH,
+                    message = ContinuousConversationPolicy.SILENCE_LIMIT_MESSAGE,
+                ),
+                isListening = false,
+                isTranslating = false,
+                isSpeaking = false,
+                isContinuousConversation = false,
+            )
+        }
+    }
+
+    /**
+     * 한 턴(인식 → 번역 → 표시 → TTS 시작)을 실행하고, 번역이 성공했으면 대상 언어를 돌려준다.
+     * 실패(오류 상태 표시·언어 감지 실패)면 null.
+     */
+    private suspend fun runSpeechPipeline(
+        directLanguage: AppLanguage? = null,
+        preferredFirstLanguage: AppLanguage? = null,
+        continuous: Boolean = false,
+    ): AppLanguage? {
         val settings = settingsStore.current()
         val partner = _uiState.value.partnerLanguage
 
@@ -356,8 +488,8 @@ class MainViewModel(
                 )
             }
             val target = if (directLanguage == AppLanguage.KOREAN) partner else AppLanguage.KOREAN
-            translateAndPresent(attempt.text, directLanguage, target)
-            return
+            val translated = translateAndPresent(attempt.text, directLanguage, target)
+            return if (translated) target else null
         }
 
         val manual = settings.mode == InputMode.MANUAL
@@ -375,7 +507,9 @@ class MainViewModel(
             _uiState.update { it.copy(detection = DetectionUiState.NONE) }
         } else {
             manualSource = null
-            firstLanguage = lastSpokenLanguage.takeIf { it == AppLanguage.KOREAN || it == partner } ?: AppLanguage.KOREAN
+            firstLanguage = preferredFirstLanguage
+                ?: lastSpokenLanguage.takeIf { it == AppLanguage.KOREAN || it == partner }
+                ?: AppLanguage.KOREAN
         }
 
         val first: RecognitionAttempt
@@ -401,7 +535,7 @@ class MainViewModel(
         }
         var best = first
 
-        if (!manual && AutoRecognitionPolicy.needsSecondAttempt(first, partner)) {
+        if (!manual && AutoRecognitionPolicy.needsSecondAttempt(first, partner, recheckShortUtterance = !continuous)) {
             // [Muse] 의견: 짧거나 신뢰도가 낮은 첫 결과는 반대 언어로 한 번 더 인식해 비교한다.
             val otherLanguage = AutoRecognitionPolicy.secondAttemptLanguage(firstLanguage, partner)
             _uiState.update {
@@ -433,22 +567,24 @@ class MainViewModel(
             val source = manualSource
             val target = if (source == AppLanguage.KOREAN) partner else AppLanguage.KOREAN
             lastSpokenLanguage = source
-            translateAndPresent(best.text, source, target)
-            return
+            val translated = translateAndPresent(best.text, source, target)
+            return if (translated) target else null
         }
 
         // 자동 모드: 감지 결과로 방향을 정한다.
-        when (val decision = autoLanguagePolicy.evaluate(best.detection, partner)) {
+        return when (val decision = autoLanguagePolicy.evaluate(best.detection, partner)) {
             is AutoDecision.UseKorean -> {
                 lastSpokenLanguage = AppLanguage.KOREAN
                 _uiState.update { it.copy(detection = DetectionUiState.KOREAN_DETECTED) }
-                translateAndPresent(best.text, AppLanguage.KOREAN, partner)
+                val translated = translateAndPresent(best.text, AppLanguage.KOREAN, partner)
+                if (translated) partner else null
             }
 
             is AutoDecision.UsePartner -> {
                 lastSpokenLanguage = partner
                 _uiState.update { it.copy(detection = DetectionUiState.PARTNER_DETECTED) }
-                translateAndPresent(best.text, partner, AppLanguage.KOREAN)
+                val translated = translateAndPresent(best.text, partner, AppLanguage.KOREAN)
+                if (translated) AppLanguage.KOREAN else null
             }
 
             is AutoDecision.SwitchPartner -> {
@@ -466,12 +602,13 @@ class MainViewModel(
                     throw e
                 } catch (_: Exception) {
                 }
-                translateAndPresent(
+                val translated = translateAndPresent(
                     text = best.text,
                     source = decision.to,
                     target = AppLanguage.KOREAN,
                     extraNotice = "${decision.to.koreanName}로 자동 전환했습니다.",
                 )
+                if (translated) AppLanguage.KOREAN else null
             }
 
             is AutoDecision.KeepCurrent -> {
@@ -489,6 +626,7 @@ class MainViewModel(
                         ),
                     )
                 }
+                null
             }
         }
     }
@@ -520,7 +658,7 @@ class MainViewModel(
         source: AppLanguage,
         target: AppLanguage,
         extraNotice: String? = null,
-    ) {
+    ): Boolean {
         _uiState.update {
             it.copy(
                 translationState = TranslationUiState.Translating(source, target),
@@ -542,7 +680,7 @@ class MainViewModel(
                     isSpeaking = false,
                 )
             }
-            return
+            return false
         }
 
         val historyNotice = presentResult(result)
@@ -563,6 +701,7 @@ class MainViewModel(
             )
         }
         speakTranslation(result.translatedText, result.targetLanguage, success)
+        return true
     }
 
     /** 상단(상대 언어)·하단(한국어) 표시를 갱신하고 기록을 저장한다. 기록 저장 실패 시 안내 문구를 돌려준다. */
@@ -745,6 +884,10 @@ class MainViewModel(
     // ------------------------------------------------------------------ 텍스트 대체 입력
 
     fun openTextInput() {
+        // 텍스트 입력을 시작하면 진행 중인 연속 대화·인식·TTS를 즉시 멈춘다.
+        if (_uiState.value.isContinuousConversation || speechJob?.isActive == true) {
+            stopListening()
+        }
         _uiState.update {
             it.copy(
                 showTextInputDialog = true,
@@ -776,6 +919,10 @@ class MainViewModel(
     }
 
     fun submitTextInput() {
+        // 텍스트 입력 번역을 시작하면 진행 중인 연속 대화·인식·TTS를 즉시 멈춘다.
+        if (_uiState.value.isContinuousConversation || speechJob?.isActive == true) {
+            stopListening()
+        }
         val state = _uiState.value
         val draft = state.textInputDraft.trim()
         if (draft.isEmpty()) {
@@ -835,6 +982,15 @@ class MainViewModel(
         speechJob?.cancel()
         speakingJob?.cancel()
         textInputJob?.cancel()
+        _uiState.update {
+            it.copy(
+                isContinuousConversation = false,
+                isListening = false,
+                isTranslating = false,
+                isSpeaking = false,
+            )
+        }
+        speechEngine.cancel()
         speechEngine.destroy()
         ttsEngine.stop()
         super.onCleared()

@@ -12,24 +12,38 @@ data class StatusDisplay(
 
 object MainStatusText {
 
-    fun describe(state: TranslationUiState, partner: AppLanguage): StatusDisplay = when (state) {
-        TranslationUiState.Idle -> StatusDisplay("🎤", "말하기 버튼을 누르고 말하세요 또는 텍스트로 입력하세요")
-        is TranslationUiState.Listening ->
-            if (state.secondAttempt) {
-                StatusDisplay("🎤", "다른 언어로 한 번 더 듣는 중... (${state.language.koreanName})")
-            } else {
-                StatusDisplay("🎤", "듣는 중... (${state.language.koreanName})")
-            }
+    fun describe(
+        state: TranslationUiState,
+        partner: AppLanguage,
+        /** 연속 대화(자동 턴 교대) 중이면 듣는 차례 언어와 '연속 대화' 표시를 붙인다. */
+        continuous: Boolean = false,
+    ): StatusDisplay {
+        if (continuous && state is TranslationUiState.Listening && !state.secondAttempt) {
+            return StatusDisplay("🎙️", "${state.language.nativeName} 듣는 중 · 연속 대화")
+        }
+        val base = when (state) {
+            TranslationUiState.Idle -> StatusDisplay("🎤", "말하기 버튼을 누르고 말하세요 또는 텍스트로 입력하세요")
+            is TranslationUiState.Listening ->
+                if (state.secondAttempt) {
+                    StatusDisplay("🎤", "다른 언어로 한 번 더 듣는 중... (${state.language.koreanName})")
+                } else {
+                    StatusDisplay("🎤", "듣는 중... (${state.language.koreanName})")
+                }
 
-        is TranslationUiState.Recognizing -> StatusDisplay("✏️", "음성을 글자로 바꾸는 중...")
-        is TranslationUiState.Translating ->
-            StatusDisplay("🌐", "번역 중... (${state.source.koreanName} → ${state.target.koreanName})")
+            is TranslationUiState.Recognizing -> StatusDisplay("✏️", "음성을 글자로 바꾸는 중...")
+            is TranslationUiState.Translating ->
+                StatusDisplay("🌐", "번역 중... (${state.source.koreanName} → ${state.target.koreanName})")
 
-        is TranslationUiState.Speaking -> StatusDisplay("🔊", "재생 중... (${state.language.koreanName})")
-        is TranslationUiState.Success ->
-            StatusDisplay("✅", state.notice ?: "번역 완료")
+            is TranslationUiState.Speaking -> StatusDisplay("🔊", "재생 중... (${state.language.koreanName})")
+            is TranslationUiState.Success ->
+                StatusDisplay("✅", state.notice ?: "번역 완료")
 
-        is TranslationUiState.Error -> StatusDisplay("⚠️", state.message, isError = true)
+            is TranslationUiState.Error -> StatusDisplay("⚠️", state.message, isError = true)
+        }
+        if (continuous && state != TranslationUiState.Idle && state !is TranslationUiState.Error) {
+            return base.copy(text = "${base.text} · 연속 대화")
+        }
+        return base
     }
 
     /** 자동 모드일 때만 표시하는 감지 상태 문구. */

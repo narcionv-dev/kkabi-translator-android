@@ -59,6 +59,7 @@
   - `SpeechEngine` 인터페이스 + `AndroidSpeechRecognizer` 구현(호출마다 생성·결과/취소 시 즉시 `destroy()`)
   - **인식 설정(`SpeechRecognizerConfig`)**: `EXTRA_LANGUAGE`·`EXTRA_LANGUAGE_PREFERENCE`에 선택 언어의 BCP-47 태그(`ko-KR`·`ja-JP`·`ru-RU`·`es-ES`·`it-IT`·`zh-CN`)를 정확히 넣는다. 외국어 발화가 문장 중간에 끊기지 않도록 침묵 완료 2000ms·거의 완료 1400ms·최소 길이 1500ms 힌트를 주고, `EXTRA_PARTIAL_RESULTS=true`(최종 결과가 비면 마지막 부분 발화 사용)·`EXTRA_MAX_RESULTS=5`로 후보를 받는다
   - **양방향 직접 말하기**: 상단 상대방 창의 180° 회전된 `🎤 [상대언어] 말하기` 버튼을 누르면 `MainViewModel.startListeningAsPartner()`가 `partnerLanguage`를 인식기에 바로 지정해 **자동 감지 없이** 상대 언어 → 한국어 번역 → 한국어 TTS까지 한 번에 진행한다. 같은 버튼을 듣는 중에 다시 누르면 중지, 다른 언어로 듣는 중이면 끊고 상대 언어로 다시 듣는다. 수동 모드 방향 설정은 바꾸지 않는다
+  - **연속 대화(자동 턴 교대)**: 자동 모드에서 가운데 `🎤 말하기` 버튼을 누르면 `isContinuousConversation=true`로 연속 대화 세션이 시작되고 `■ 중지`를 누르거나 화면을 벗어나기 전까지 이어진다(수동 모드는 기존처럼 1회 인식 후 멈춤). 첫 턴은 한국어로 듣고(상대 언어가 인식되면 자동 감지가 그대로 한국어로 번역), 발화 인식 → 자동 언어 판별·번역 → 결과 표시 → **TTS 재생 완료 대기**(`AndroidTtsEngine.speak`는 `UtteranceProgressListener` 완료/오류/중지까지 suspend) → **300ms 에코 방지 쿨다운**(`ContinuousConversationPolicy.ECHO_COOLDOWN_MS`) → 방금 번역된 대상 언어(한국어 ↔ 상대 언어)로 다음 턴 `recognize()` 자동 시작. 연속 대화 중에는 짧고 확실한 발화를 반대 언어로 다시 듣지 않아 짧은 대답(`네`·`はい`)도 바로 번역한다. 일시적 무음(`NoMatch`/`NoSpeech`)은 같은 턴으로 다시 듣고 **연속 3회**(`MAX_CONSECUTIVE_SILENCES`)면 `"음성이 입력되지 않아 연속 대화를 마쳤습니다."` 안내와 함께 종료한다. 마이크 권한 거부·치명적 오류·`■ 중지`·텍스트 입력 시작·수동 전환·`onCleared()` 시 즉시 플래그를 내리고 `speechEngine.cancel()`+`ttsEngine.stop()`. 연속 대화 중 상단 상대 언어 버튼을 누르면 그 턴은 상대 언어로 직접 듣고 한국어로 번역한 뒤 다음 턴(한국어)으로 이어진다. 상태 띠에는 `🎙️ 한국어 듣는 중 · 연속 대화` / `🎙️ 日本語 듣는 중 · 연속 대화`처럼 현재 듣는 차례 언어를 표시하고 가운데 버튼은 `■ 중지`로 표시한다
   - **자동 모드**: 말한 글의 언어를 `ML Kit Language ID` + 문자셋 보조 판별(`ScriptLanguageHeuristics`: 한글 → 한국어, 가나 → 일본어, 키릴 → 러시아어, 한자만 → ML Kit으로 중국어/일본어, 라틴 → ML Kit으로 스페인어/이탈리아어, ñ·¿·¡는 스페인어 우대)로 감지해 방향 결정
   - **자동 감지 안정화**: 확신하지 못하면 방향을 바꾸지 않고 `"언어를 확실하게 감지하지 못했습니다. 현재 언어(한국어 ↔ ○○)를 유지합니다."` 안내 + **"한국어로 말했어요 / ○○로 말했어요"** 수동 버튼 표시. 다른 외국어로의 자동 전환은 매우 높은 신뢰도(0.95 이상, 가나·키릴 등)이거나 같은 결과가 연속 2번 쌓였을 때만 한다(`AutoLanguagePolicy`)
   - **`[Muse]` 반영 재인식**: 자동 모드에서 첫 인식 결과가 짧거나(8자 이하), 인식 신뢰도가 낮거나(0.6 미만), 감지가 애매하거나, 반대 언어로 보이면 **반대 언어로 한 번 더 인식**해 더 잘 맞는 쪽을 고른다(`AutoRecognitionPolicy.secondAttemptLanguage`). 첫 인식이 실패(NoMatch 등)해도 반대 언어로 다시 시도하며, 반대 언어의 정확한 locale 태그가 `EXTRA_LANGUAGE`로 들어간다
@@ -120,7 +121,7 @@ app/src/main/java/com/kkabi/translator/
 ├─ navigation/          TranslatorNavHost
 └─ util/                TaskExtensions · ImageDecoder · ConnectivityObserver · Formatters
 
-app/src/test/java/com/kkabi/translator/   ← JVM 단위 테스트 175개 (fakes 포함)
+app/src/test/java/com/kkabi/translator/   ← JVM 단위 테스트 190개 (fakes 포함)
 ```
 
 ## 5. Android Studio에서 열기
@@ -260,7 +261,7 @@ keytool -genkeypair -v -keystore release-keystore.jks -alias kkabi \
 - **자동 언어 감지**: 짧은 발화는 ML Kit Language ID가 흔들릴 수 있어 반대 언어로 한 번 더 인식해 비교하지만, 완전히 다른 제3의 언어(예: 영어)는 지원하지 않는 언어로 처리해 방향을 유지하고 수동 버튼을 보여 준다.
 - **TTS 음성 데이터**: 기기 TTS 엔진에 이탈리아어·러시아어 등 음성 데이터가 없으면 무음이 될 수 있다. 이때 앱은 안내를 띄우고 번역 텍스트는 그대로 보여 준다.
 - **모델 다운로드 진행률**: ML Kit `RemoteModelManager.download()`는 세부 진행률 콜백이 없어 "다운로드 중..." 표시(불확정 진행 막대)로 보여 준다.
-- **테스트 범위**: JVM 단위 테스트(175개)로 언어 감지·자동 모드·양방향 직접 말하기·인식 설정(언어 태그·침묵 힌트)·번역 방향·모델 관리·기록·자주 쓰는 말·OCR 정렬/매칭·상태 표시를 검증했다. 실제 마이크·카메라·ML Kit 모델 다운로드·TTS 재생은 실기기 확인이 필요하다(실기기 E2E는 `[까비]`·`[키링]` 확인 항목).
+- **테스트 범위**: JVM 단위 테스트(190개)로 언어 감지·자동 모드·양방향 직접 말하기·연속 대화(자동 턴 교대)·인식 설정(언어 태그·침묵 힌트)·번역 방향·모델 관리·기록·자주 쓰는 말·OCR 정렬/매칭·상태 표시를 검증했다. 실제 마이크·카메라·ML Kit 모델 다운로드·TTS 재생·연속 대화의 실제 에코 방지는 실기기 확인이 필요하다(실기기 E2E는 `[까비]`·`[키링]` 확인 항목).
 - **Android Studio UI 테스트 없음**: Compose UI 테스트(instrumented)는 기기/에뮬레이터가 필요해 이번 1차 구현에는 포함하지 않았다.
 - **ABI**: 16KB 페이지 크기 기기 지원과 용량 절감을 위해 `arm64-v8a`(64비트 ARM) 전용으로 빌드한다. ML Kit이 함께 배포하는 32비트 라이브러리는 LOAD 정렬이 4KB라 제외했다(최신 안드로이드 폰은 모두 arm64-v8a).
 
@@ -288,14 +289,15 @@ keytool -genkeypair -v -keystore release-keystore.jks -alias kkabi \
 
 ---
 
-## 구현 검증 (2026-12-20, PR #3 후속 반영 후 로컬)
+## 구현 검증 (2026-12-20, PR #4 연속 대화 반영 후 로컬)
 
-- `./gradlew testDebugUnitTest` — **175개 테스트 모두 통과**
+- `./gradlew testDebugUnitTest` — **190개 테스트 모두 통과**
   - 언어 태그·로케일(`AppLanguageTest`), 내장 15문장 검수 번역(`BuiltInPhrasesTest`)
   - 문자셋 판별·결합 감지(`ScriptLanguageHeuristicsTest`, `LanguageDecisionCombinerTest`)
   - 인식 언어 태그(`ko-KR`·`ja-JP`·`ru-RU`·`es-ES`·`it-IT`·`zh-CN`)·침묵/최소 길이 힌트·부분/후보 결과·자동 재인식 태그(`SpeechRecognizerConfigTest`)
   - 자동 언어 전환 정책·반대 언어 재인식(`AutoLanguagePolicyTest`, `AutoRecognitionPolicyTest`)
   - 수동 6개 언어 양방향·양방향 직접 말하기(상대 언어 직접 지정 → 한국어 번역·한국어 TTS, 수동 방향 덮어쓰기, 듣는 중 중지·전환)·자동 모드 외국어 재인식·감지 실패 수동 전환·모델 없음·TTS 미지원·기록 실패·권한 거부·텍스트 입력·다시 듣기·설정 유지·첫 실행 안내(`MainViewModelTest`)
+  - 연속 대화(자동 턴 교대): 한국어 → 상대 언어 번역+TTS → TTS 완료·300ms 쿨다운 뒤 상대 언어 턴 자동 전환 → 상대 언어 → 한국어 번역+TTS → 한국어 턴 자동 전환, TTS 재생 중에는 다음 턴을 시작하지 않음, `■ 중지`(듣는 중·TTS 중) 즉시 종료, 연속 무음 3회 종료 안내, 일시적 무음 1회 같은 턴 재시도, 연속 중 상대 언어 말하기 버튼 끼어들기 뒤 한국어 턴 계속, 수동 모드 1회 유지, 텍스트 입력 시작 시 종료, 수동 전환 시 종료, 상태 문구 `🎙️ 한국어/日本語 듣는 중 · 연속 대화`(`ContinuousConversationPolicyTest`, `MainViewModelTest`, `MainStatusTextTest`)
   - OCR 모델 자동 선택·러시아어 미지원·Y좌표 정렬·1:1 매칭·줄별 실패(`OcrLanguageSupportTest`, `OcrLineMatcherTest`, `CameraViewModelTest`)
   - 대화 기록·자주 쓰는 말·설정·모델 관리(`HistoryViewModelTest`, `PhrasesViewModelTest`, `SettingsViewModelTest`)
   - 글자 크기 자동 조절·180도 회전 상수·상태 문구·오프라인 상태(`ResultTextSizingTest`, `MainStatusTextTest`, `ModelReadinessTest`)

@@ -84,6 +84,8 @@ data class MainUiState(
     val isTranslating: Boolean = false,
     val isSpeaking: Boolean = false,
     val micPermissionDenied: Boolean = false,
+    /** 가운데 `🎤 말하기` 버튼(자동 모드)으로 시작한 연속 대화(자동 턴 교대)가 진행 중인지. */
+    val isContinuousConversation: Boolean = false,
     val showTextInputDialog: Boolean = false,
     val textInputDraft: String = "",
     val textInputResult: TranslationResult? = null,

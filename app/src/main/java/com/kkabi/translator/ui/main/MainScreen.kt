@@ -79,6 +79,7 @@ import com.kkabi.translator.domain.model.TranslationDirection
  *    상대방이 자기 쪽에서 말하기 버튼을 누르면 그 언어를 `EXTRA_LANGUAGE`로 직접 지정해 바로 인식한다.
  * 3. **가운데 조작부** — 작은 `🎤 말하기` 버튼 + 한 줄 `자동 | 수동` 세그먼트, 상태 표시·안내 배너
  *    (수동 모드에서는 가운데 버튼 문구가 선택한 방향의 말할 언어를 보여 준다)
+ *    자동 모드에서 가운데 버튼을 누르면 **연속 대화(자동 턴 교대)**가 시작되고, 진행 중에는 `■ 중지`로 표시한다
  * 4. **내가 보는 창 (한국어)**
  * 5. 하단 액션 바 1줄 — `📷 카메라` | `🕘 기록` | `⌨ 텍스트 입력`
  * 6. 맨 아래 고정 언어 선택 바
@@ -416,8 +417,13 @@ private fun ControlsSection(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         // 상태 표시: 아이콘 + 문구 (색만으로 구분하지 않음). 자동 모드 감지 문구는 같은 띠에 합친다.
-        val detectionLabel = MainStatusText.detectionLabel(state.detection, partner, state.mode, state.translationState)
-        val status = MainStatusText.describe(state.translationState, partner)
+        // 연속 대화 중 듣는 차례에는 `🎙️ 한국어 듣는 중 · 연속 대화`를 깔끔하게 보여 준다.
+        val detectionLabel = if (state.isContinuousConversation && state.translationState is TranslationUiState.Listening) {
+            null
+        } else {
+            MainStatusText.detectionLabel(state.detection, partner, state.mode, state.translationState)
+        }
+        val status = MainStatusText.describe(state.translationState, partner, continuous = state.isContinuousConversation)
         val statusLine = buildString {
             if (detectionLabel != null) append("🔄 ").append(detectionLabel).append(" · ")
             append(status.icon).append(" ").append(status.text)
@@ -443,20 +449,22 @@ private fun ControlsSection(
         }
 
         // 작아진 말하기 버튼 + 한 줄 자동 | 수동 세그먼트 토글
+        // 연속 대화 중에는 번역·재생 중이어도 가운데 버튼이 `■ 중지`로 남아 즉시 멈출 수 있다.
+        val micActive = state.isListening || state.isContinuousConversation
         Row(
             modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             MicButton(
-                isListening = state.isListening,
+                isListening = micActive,
                 label = MainLayoutSpec.centerMicLabel(
                     mode = state.mode,
                     direction = state.manualDirection,
                     partner = partner,
-                    listening = state.isListening,
+                    listening = micActive,
                 ),
-                onClick = { if (state.isListening) viewModel.stopListening() else requestMicAndStart() },
+                onClick = { if (micActive) viewModel.stopListening() else requestMicAndStart() },
                 modifier = Modifier.weight(1.25f),
             )
             ModeSegmentedToggle(

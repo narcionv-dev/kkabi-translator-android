@@ -43,6 +43,48 @@ class MainStatusTextTest {
     }
 
     @Test
+    fun `continuous conversation shows the listening turn language with a microphone icon`() {
+        val koreanTurn = MainStatusText.describe(
+            TranslationUiState.Listening(AppLanguage.KOREAN),
+            partner,
+            continuous = true,
+        )
+        assertEquals("🎙️", koreanTurn.icon)
+        assertEquals("한국어 듣는 중 · 연속 대화", koreanTurn.text)
+
+        val partnerTurn = MainStatusText.describe(
+            TranslationUiState.Listening(AppLanguage.JAPANESE),
+            partner,
+            continuous = true,
+        )
+        assertEquals("🎙️", partnerTurn.icon)
+        assertEquals("日本語 듣는 중 · 연속 대화", partnerTurn.text)
+
+        // 연속 대화가 아니면 기존 듣는 중 문구를 그대로 쓴다.
+        val single = MainStatusText.describe(TranslationUiState.Listening(AppLanguage.KOREAN), partner)
+        assertEquals("🎤", single.icon)
+        assertEquals("듣는 중... (한국어)", single.text)
+    }
+
+    @Test
+    fun `continuous conversation appends the marker to non-listening progress states`() {
+        val speaking = MainStatusText.describe(
+            TranslationUiState.Speaking(AppLanguage.JAPANESE),
+            partner,
+            continuous = true,
+        )
+        assertTrue(speaking.text.endsWith(" · 연속 대화"))
+        assertTrue(speaking.text.contains("재생 중"))
+
+        val success = MainStatusText.describe(
+            TranslationUiState.Success(AppLanguage.KOREAN, partner, "안녕", "こんにちは"),
+            partner,
+            continuous = true,
+        )
+        assertEquals("번역 완료 · 연속 대화", success.text)
+    }
+
+    @Test
     fun `success notice replaces the default success text`() {
         val described = MainStatusText.describe(
             TranslationUiState.Success(AppLanguage.KOREAN, partner, "안녕", "こんにちは", notice = "이 언어의 음성 출력을 사용할 수 없습니다."),
