@@ -28,6 +28,7 @@ import com.kkabi.translator.translation.ModelState
 import com.kkabi.translator.translation.TranslationEngine
 import com.kkabi.translator.translation.TranslationException
 import com.kkabi.translator.util.ConnectivityObserver
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -246,6 +247,8 @@ class FakeTtsEngine : TtsEngine {
     var stopCount = 0
     var releaseCount = 0
     var ensureInitializedCount = 0
+    /** 설정하면 완료될 때까지 [speak]가 끝나지 않는다(연속 대화의 TTS 완료 대기 검증용). */
+    var speakGate: CompletableDeferred<Unit>? = null
 
     override fun ensureInitialized() {
         ensureInitializedCount++
@@ -253,6 +256,7 @@ class FakeTtsEngine : TtsEngine {
 
     override suspend fun speak(text: String, language: AppLanguage, speed: TtsSpeed): TtsResult {
         spoken.add(Triple(text, language, speed))
+        speakGate?.await()
         return resultProvider(text, language)
     }
 

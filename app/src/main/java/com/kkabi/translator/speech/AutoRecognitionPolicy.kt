@@ -35,10 +35,18 @@ object AutoRecognitionPolicy {
     fun secondAttemptLanguage(firstRequested: AppLanguage, partnerLanguage: AppLanguage): AppLanguage =
         if (firstRequested == AppLanguage.KOREAN) partnerLanguage else AppLanguage.KOREAN
 
-    fun needsSecondAttempt(first: RecognitionAttempt, partnerLanguage: AppLanguage): Boolean {
+    fun needsSecondAttempt(
+        first: RecognitionAttempt,
+        partnerLanguage: AppLanguage,
+        /**
+         * false면 확실히 감지된 짧은 발화는 반대 언어로 다시 듣지 않는다.
+         * 연속 대화처럼 턴 언어가 정해져 있을 때 짧은 대답("네"·"はい")이 불필요한 반대 언어 인식을 기다리지 않게 한다.
+         */
+        recheckShortUtterance: Boolean = true,
+    ): Boolean {
         if (first.text.isBlank()) return true
         val other = secondAttemptLanguage(first.requestedLanguage, partnerLanguage)
-        val isShort = first.text.trim().length <= SHORT_UTTERANCE_MAX_CHARS
+        val isShort = recheckShortUtterance && first.text.trim().length <= SHORT_UTTERANCE_MAX_CHARS
         val lowRecognitionConfidence = first.recognitionConfidence > 0f &&
             first.recognitionConfidence < LOW_RECOGNITION_CONFIDENCE
         val detectionNotMatching = !first.detection.isConfident ||

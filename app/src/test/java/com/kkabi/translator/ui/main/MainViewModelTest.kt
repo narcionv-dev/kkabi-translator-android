@@ -14,11 +14,17 @@ import com.kkabi.translator.fakes.FakeSpeechEngine
 import com.kkabi.translator.fakes.FakeTranslationEngine
 import com.kkabi.translator.fakes.FakeTtsEngine
 import com.kkabi.translator.fakes.InMemorySettingsStore
+import com.kkabi.translator.speech.ContinuousConversationPolicy
 import com.kkabi.translator.speech.DetectionReason
 import com.kkabi.translator.speech.LanguageDetection
 import com.kkabi.translator.speech.SpeechRecognitionError
 import com.kkabi.translator.speech.TtsResult
 import com.kkabi.translator.translation.ModelState
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -28,6 +34,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModelTest {
 
     @get:Rule
@@ -171,7 +178,7 @@ class MainViewModelTest {
     }
 
     @Test
-    fun `auto mode short Korean utterance re-recognizes once in partner language`() = runTest {
+    fun `continuous auto mode uses a short confident Korean utterance without second attempt`() = runTest {
         val f = Fixture(autoSettings(AppLanguage.JAPANESE))
         f.speech.enqueue(AppLanguage.KOREAN, "네", confidence = 0.9f)
 
@@ -179,9 +186,11 @@ class MainViewModelTest {
 
         val state = f.viewModel.uiState.value
         assertTrue(state.translationState is TranslationUiState.Success)
-        assertEquals(listOf(AppLanguage.KOREAN, AppLanguage.JAPANESE), f.speech.requestedLanguages)
+        assertTrue(state.isContinuousConversation)
+        assertEquals(listOf(AppLanguage.KOREAN), f.speech.requestedLanguages)
         assertEquals("네", state.bottomText)
         assertEquals("[ja] 네", state.topText)
+        f.viewModel.stopListening()
     }
 
     @Test
@@ -279,17 +288,20 @@ class MainViewModelTest {
     }
 
     @Test
-    fun `auto mode both attempts failing shows speech error from first attempt`() = runTest {
+    fun `auto mode both attempts failing counts as a transient silence and ends after three silent turns`() = runTest {
         val f = Fixture(autoSettings(AppLanguage.JAPANESE))
         f.speech.enqueueError(AppLanguage.KOREAN, SpeechRecognitionError.NoSpeech)
         f.speech.enqueueError(AppLanguage.JAPANESE, SpeechRecognitionError.NoMatch)
+        // 이후 대기열이 비어 같은 턴(한국어)을 세 번까지 다시 듣고 연속 대화를 마친다.
 
         f.viewModel.startListening()
+        advanceUntilIdle()
 
         val error = f.viewModel.uiState.value.translationState as TranslationUiState.Error
         assertEquals(TranslationErrorKind.NO_SPEECH, error.kind)
-        assertEquals(SpeechRecognitionError.NoSpeech.userMessage, error.message)
+        assertEquals(ContinuousConversationPolicy.SILENCE_LIMIT_MESSAGE, error.message)
         assertTrue(f.history.items.isEmpty())
+        assertFalse(f.viewModel.uiState.value.isContinuousConversation)
     }
 
     // ------------------------------------------------------------------ 오류·모델·권한·TTS
@@ -756,5 +768,245 @@ class MainViewModelTest {
         assertEquals("[ko] こんにちは", state.bottomText)
         assertEquals(DetectionUiState.PARTNER_DETECTED, state.detection)
         assertEquals(AppLanguage.KOREAN, f.tts.spoken.first().second)
+    }
+
+    // ------------------------------------------------------------------ 연속 대화(자동 턴 교대)
+
+    @Test
+    fun `continuous conversation alternates Korean and partner turns only after TTS completes and cooldown`() = runTest {
+        val f = Fixture(autoSettings(AppLanguage.JAPANESE))
+        val gate = CompletableDeferred<Unit>()
+        f.tts.speakGate = gate
+        f.speech.enqueue(AppLanguage.KOREAN, "오늘 날씨가 정말 좋네요 정말 감사합니다", confidence = 0.95f)
+        f.speech.enqueue(AppLanguage.JAPANESE, "今日はとても良い天気ですねありがとうございます", confidence = 0.95f)
+
+        f.viewModel.startListening()
+
+        // 1턴: 한국어 발화 → 일본어 번역 → 일본어 TTS 재생 중(TTS 완료 전에는 다음 턴을 시작하지 않는다).
+        var state = f.viewModel.uiState.value
+        assertTrue(state.isContinuousConversation)
+        assertEquals(listOf(AppLanguage.KOREAN), f.speech.requestedLanguages)
+        assertEquals(1, f.tts.spoken.size)
+        assertEquals("[ja] 오늘 날씨가 정말 좋네요 정말 감사합니다", f.tts.spoken[0].first)
+        assertEquals(AppLanguage.JAPANESE, f.tts.spoken[0].second)
+        assertTrue(state.isSpeaking)
+        assertEquals(TranslationUiState.Speaking(AppLanguage.JAPANESE), state.translationState)
+
+        // TTS 완료 후에도 에코 방지 쿨다운(300ms) 동안은 다음 턴이 시작되지 않는다.
+        f.tts.speakGate = null
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(f.viewModel.uiState.value.translationState is TranslationUiState.Success)
+        advanceTimeBy(ContinuousConversationPolicy.ECHO_COOLDOWN_MS - 1)
+        runCurrent()
+        assertEquals(listOf(AppLanguage.KOREAN), f.speech.requestedLanguages)
+
+        // 쿨다운이 끝나면 자동으로 상대 언어(일본어) 턴으로 넘어가 한국어로 번역·TTS한다.
+        advanceTimeBy(1)
+        runCurrent()
+        state = f.viewModel.uiState.value
+        assertEquals(listOf(AppLanguage.KOREAN, AppLanguage.JAPANESE), f.speech.requestedLanguages)
+        assertTrue(state.isContinuousConversation)
+        assertTrue(state.translationState is TranslationUiState.Success)
+        assertEquals("今日はとても良い天気ですねありがとうございます", state.topText)
+        assertEquals(AppLanguage.JAPANESE, state.topLanguage)
+        assertEquals("[ko] 今日はとても良い天気ですねありがとうございます", state.bottomText)
+        assertEquals(DetectionUiState.PARTNER_DETECTED, state.detection)
+        assertEquals(2, f.tts.spoken.size)
+        assertEquals("[ko] 今日はとても良い天気ですねありがとうございます", f.tts.spoken[1].first)
+        assertEquals(AppLanguage.KOREAN, f.tts.spoken[1].second)
+
+        // 다음 턴은 다시 한국어 차례로 돌아가고, 응답이 없으면 연속 무음 3회로 정리된다.
+        advanceTimeBy(ContinuousConversationPolicy.ECHO_COOLDOWN_MS)
+        runCurrent()
+        advanceUntilIdle()
+        state = f.viewModel.uiState.value
+        assertFalse(state.isContinuousConversation)
+        val error = state.translationState as TranslationUiState.Error
+        assertEquals(ContinuousConversationPolicy.SILENCE_LIMIT_MESSAGE, error.message)
+        assertEquals(
+            listOf(
+                AppLanguage.KOREAN, AppLanguage.JAPANESE,
+                AppLanguage.KOREAN, AppLanguage.JAPANESE,
+                AppLanguage.KOREAN, AppLanguage.JAPANESE,
+                AppLanguage.KOREAN, AppLanguage.JAPANESE,
+            ),
+            f.speech.requestedLanguages,
+        )
+    }
+
+    @Test
+    fun `stop button during continuous listening ends immediately and cancels speech and tts`() = runTest {
+        val f = Fixture(autoSettings(AppLanguage.JAPANESE))
+        f.speech.holdRecognition = true
+
+        f.viewModel.startListening()
+
+        var state = f.viewModel.uiState.value
+        assertTrue(state.isContinuousConversation)
+        assertTrue(state.isListening)
+        assertTrue(state.isListeningIn(AppLanguage.KOREAN))
+
+        f.viewModel.stopListening()
+
+        state = f.viewModel.uiState.value
+        assertFalse(state.isContinuousConversation)
+        assertFalse(state.isListening)
+        assertEquals(TranslationUiState.Idle, state.translationState)
+        assertTrue(f.speech.cancelCount >= 1)
+        assertTrue(f.tts.stopCount >= 1)
+    }
+
+    @Test
+    fun `stop button during TTS stops playback and ends continuous conversation without starting next turn`() = runTest {
+        val f = Fixture(autoSettings(AppLanguage.JAPANESE))
+        val gate = CompletableDeferred<Unit>()
+        f.tts.speakGate = gate
+        f.speech.enqueue(AppLanguage.KOREAN, "오늘 날씨가 정말 좋네요 정말 감사합니다", confidence = 0.95f)
+
+        f.viewModel.startListening()
+        assertTrue(f.viewModel.uiState.value.isContinuousConversation)
+        assertTrue(f.viewModel.uiState.value.isSpeaking)
+
+        f.viewModel.stopListening()
+        gate.complete(Unit)
+        runCurrent()
+        advanceUntilIdle()
+
+        val state = f.viewModel.uiState.value
+        assertFalse(state.isContinuousConversation)
+        assertFalse(state.isSpeaking)
+        assertEquals(TranslationUiState.Idle, state.translationState)
+        assertTrue(f.tts.stopCount >= 1)
+        assertTrue(f.speech.cancelCount >= 1)
+        assertEquals(listOf(AppLanguage.KOREAN), f.speech.requestedLanguages)
+    }
+
+    @Test
+    fun `three consecutive silences end continuous conversation with guidance message`() = runTest {
+        val f = Fixture(autoSettings(AppLanguage.JAPANESE))
+
+        f.viewModel.startListening()
+        advanceUntilIdle()
+
+        val state = f.viewModel.uiState.value
+        val error = state.translationState as TranslationUiState.Error
+        assertEquals(TranslationErrorKind.NO_SPEECH, error.kind)
+        assertEquals("음성이 입력되지 않아 연속 대화를 마쳤습니다.", error.message)
+        assertFalse(state.isContinuousConversation)
+        assertFalse(state.isListening)
+        // 같은 턴(한국어)으로 세 번 다시 들었다(첫 시도 한국어 + 반대 언어 재시도 일본어).
+        assertEquals(
+            listOf(
+                AppLanguage.KOREAN, AppLanguage.JAPANESE,
+                AppLanguage.KOREAN, AppLanguage.JAPANESE,
+                AppLanguage.KOREAN, AppLanguage.JAPANESE,
+            ),
+            f.speech.requestedLanguages,
+        )
+    }
+
+    @Test
+    fun `continuous conversation retries the same turn after one transient silence`() = runTest {
+        val f = Fixture(autoSettings(AppLanguage.JAPANESE))
+        f.speech.enqueueError(AppLanguage.KOREAN, SpeechRecognitionError.NoSpeech)
+        f.speech.enqueueError(AppLanguage.JAPANESE, SpeechRecognitionError.NoMatch)
+        f.speech.enqueue(AppLanguage.KOREAN, "오늘 날씨가 정말 좋네요 정말 감사합니다", confidence = 0.95f)
+
+        f.viewModel.startListening()
+
+        val state = f.viewModel.uiState.value
+        assertTrue(state.isContinuousConversation)
+        assertTrue(state.translationState is TranslationUiState.Success)
+        assertEquals(
+            listOf(AppLanguage.KOREAN, AppLanguage.JAPANESE, AppLanguage.KOREAN),
+            f.speech.requestedLanguages,
+        )
+        assertEquals("[ja] 오늘 날씨가 정말 좋네요 정말 감사합니다", state.topText)
+        f.viewModel.stopListening()
+    }
+
+    @Test
+    fun `partner speak button during continuous conversation switches to partner turn and then continues with Korean`() = runTest {
+        val f = Fixture(autoSettings(AppLanguage.JAPANESE))
+        f.speech.enqueue(AppLanguage.KOREAN, "오늘 날씨가 정말 좋네요 정말 감사합니다", confidence = 0.95f)
+        f.speech.enqueue(AppLanguage.JAPANESE, "今日はとても良い天気ですねありがとうございます", confidence = 0.95f)
+        f.speech.enqueue(AppLanguage.KOREAN, "천만에요 정말 반갑습니다 오늘 좋은 하루 보내세요", confidence = 0.95f)
+
+        f.viewModel.startListening()
+        assertTrue(f.viewModel.uiState.value.isContinuousConversation)
+
+        // 상대가 차례를 기다리지 않고 바로 상대 언어 버튼을 누른다 → 즉시 상대 언어로 듣고 한국어로 번역.
+        f.viewModel.startListeningAsPartner()
+
+        var state = f.viewModel.uiState.value
+        assertTrue(state.isContinuousConversation)
+        assertTrue(state.translationState is TranslationUiState.Success)
+        assertEquals(listOf(AppLanguage.KOREAN, AppLanguage.JAPANESE), f.speech.requestedLanguages)
+        assertEquals("今日はとても良い天気ですねありがとうございます", state.topText)
+        assertEquals("[ko] 今日はとても良い天気ですねありがとうございます", state.bottomText)
+
+        // TTS 완료·쿨다운 뒤에는 연속 대화가 다음 턴(한국어)으로 이어진다.
+        advanceTimeBy(ContinuousConversationPolicy.ECHO_COOLDOWN_MS)
+        runCurrent()
+        state = f.viewModel.uiState.value
+        assertEquals(
+            listOf(AppLanguage.KOREAN, AppLanguage.JAPANESE, AppLanguage.KOREAN),
+            f.speech.requestedLanguages,
+        )
+        assertEquals("[ja] 천만에요 정말 반갑습니다 오늘 좋은 하루 보내세요", state.topText)
+        assertTrue(state.isContinuousConversation)
+        f.viewModel.stopListening()
+    }
+
+    @Test
+    fun `manual mode center button stays single-shot and does not start continuous conversation`() = runTest {
+        val f = Fixture(manualSettings(TranslationDirection.KOREAN_TO_PARTNER, AppLanguage.JAPANESE))
+        f.speech.enqueue(AppLanguage.KOREAN, "안녕하세요")
+
+        f.viewModel.startListening()
+
+        val state = f.viewModel.uiState.value
+        assertTrue(state.translationState is TranslationUiState.Success)
+        assertFalse(state.isContinuousConversation)
+        assertEquals(listOf(AppLanguage.KOREAN), f.speech.requestedLanguages)
+        assertEquals(1, f.tts.spoken.size)
+    }
+
+    @Test
+    fun `opening text input ends continuous conversation and cancels speech and tts`() = runTest {
+        val f = Fixture(autoSettings(AppLanguage.JAPANESE))
+        f.speech.holdRecognition = true
+
+        f.viewModel.startListening()
+        assertTrue(f.viewModel.uiState.value.isContinuousConversation)
+        assertTrue(f.viewModel.uiState.value.isListeningIn(AppLanguage.KOREAN))
+
+        f.viewModel.openTextInput()
+
+        val state = f.viewModel.uiState.value
+        assertTrue(state.showTextInputDialog)
+        assertFalse(state.isContinuousConversation)
+        assertFalse(state.isListening)
+        assertEquals(TranslationUiState.Idle, state.translationState)
+        assertTrue(f.speech.cancelCount >= 1)
+        assertTrue(f.tts.stopCount >= 1)
+    }
+
+    @Test
+    fun `switching to manual mode during continuous conversation stops it`() = runTest {
+        val f = Fixture(autoSettings(AppLanguage.JAPANESE))
+        f.speech.holdRecognition = true
+
+        f.viewModel.startListening()
+        assertTrue(f.viewModel.uiState.value.isContinuousConversation)
+
+        f.viewModel.setMode(InputMode.MANUAL)
+
+        val state = f.viewModel.uiState.value
+        assertEquals(InputMode.MANUAL, state.mode)
+        assertFalse(state.isContinuousConversation)
+        assertFalse(state.isListening)
+        assertEquals(TranslationUiState.Idle, state.translationState)
     }
 }
